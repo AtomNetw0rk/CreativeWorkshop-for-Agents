@@ -796,6 +796,70 @@ def video_color_adjust(inp, s, out_dir):
     return {"video": _video_out(out, "mp4")}
 
 
+def _spotlight_filter(settings):
+    """Build the mask from the presentation time, including on variable-rate video."""
+    def number(key, default, low, high):
+        value = float(settings.get(key, default))
+        if not low <= value <= high:
+            raise ValueError(f"{key} must be from {low} to {high}")
+        return value
+
+    start = number("start", 0, 0, 86400)
+    end = number("end", 1, 0, 86400)
+    if end <= start:
+        raise Stop("video.invalid-range", "The end must be later than the start",
+                   "Give a positive length for the lighting adjustment")
+    span = end - start
+    fade = min(number("fade", 0, 0, 60), span/2)
+    strength = number("strength", 0.25, -1, 1)
+    softness = number("softness", 0.6, 0, 1)
+
+    def axis(key, coordinate, size, default):
+        origin = number(key, 0.5, 0, 1)
+        target = number("to_"+key, -1, -1, 1)
+        if target == -1:
+            target = origin
+        elif target < 0:
+            raise ValueError(f"to_{key} must be -1 or between 0 and 1")
+        radius = number("radius_"+key, default, .01, 1)
+        center = f"({origin}+({target-origin})*(T-{start})/{span})"
+        return f"pow(({coordinate}-({size}-1)*{center})/({size}*{radius}),2)"
+
+    squared = axis("x", "X", "W", .2) + "+" + axis("y", "Y", "H", .3)
+    if softness:
+        # Smoothstep gives zero slope at both the inner and outer edges.
+        mask = f"st(0,clip((1-sqrt({squared}))/{softness},0,1));ld(0)*ld(0)*(3-2*ld(0))"
+    else:
+        mask = f"lte({squared},1)"
+    envelope = f"min(1,min(T-{start},{end}-T)/{fade})" if fade else "1"
+    goal = 235 if strength >= 0 else 16
+    # Keep chroma and push luma toward the requested studio-range endpoint.
+    level = f"lum(X,Y)+({goal}-lum(X,Y))*{abs(strength)}*({mask})*({envelope})"
+    active = f"gte(t,{start})*lt(t,{end})"
+    return f"geq=lum='{level}':cb='cb(X,Y)':cr='cr(X,Y)':interpolation=nearest:enable='{active}'"
+
+
+def video_color_spotlight(inp, s, out_dir):
+    effect = _spotlight_filter(s)
+    info = _probe(inp, exclude_cover_art=True)
+    if not info["has_video"]:
+        raise Stop("video.missing-picture", "No video stream", "Choose a clip with a picture")
+    if info["duration"] and float(s.get("start", 0)) >= info["duration"]:
+        raise Stop("video.invalid-range", "The adjustment starts after the clip",
+                   "Move the start inside the video")
+    filters = _sdr(info) + "scale=out_range=tv,format=yuv420p," + effect
+    out = os.path.join(out_dir, "spotlight.mp4")
+    args = ["-i", inp, "-map", "0:V:0", "-map", "0:a:0?", "-vf", filters, "-fps_mode:v", "passthrough",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "fast", "-crf", "17", "-movflags", "+faststart"]
+    if info["has_audio"]:
+        if info["audio_codec"] == "aac":
+            args += ["-c:a", "copy"]
+        else:
+            args += ["-c:a", "aac", "-b:a", "192k"]
+    _run(args + [out])
+    return {"video": _video_out(out, "mp4")}
+
+
 def video_effects_fade(inp, s, out_dir):
     fi, fo = float(s.get("fade_in", 0.4)), float(s.get("fade_out", 0.4))
     info = _probe(inp)
@@ -2179,6 +2243,7 @@ HANDLERS = {
     "video.audio.mute": ("video", video_audio_mute),
     "video.audio.replace": ("video", video_audio_replace),
     "video.color.adjust": ("video", video_color_adjust),
+    "video.color.spotlight": ("video", video_color_spotlight),
     "video.color.apply-lut": ("video", video_color_apply_lut),
     "video.composite.overlay": ("video", video_composite_overlay),
     "video.composite.stack": ("video", video_composite_stack),

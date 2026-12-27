@@ -469,6 +469,53 @@ class FFmpegAdapterTests(unittest.TestCase):
         res = self.invoke("audio.edit.split@1", "audio", speech, {"format": "ogg"})
         self.assertGreaterEqual(res["result"]["outputs"]["archive"]["props"]["count"], 2)
 
+    def spotlight_frames(self, **settings):
+        src = self.make_edit_clip("even-gray", "color=gray:s=160x96:r=10:d=2")
+        reply = self.invoke("video.color.spotlight@1", "video", src, settings)
+        self.assertIn("result", reply, reply)
+        out = reply["result"]["outputs"]["video"]
+        self.assertFalse(out["props"]["has_audio"])
+        pixels = subprocess.check_output([FFMPEG, "-v", "error", "-i", out["path"], "-pix_fmt", "gray",
+                                          "-f", "rawvideo", "-"])
+        self.assertEqual(len(pixels), 20 * 160 * 96)
+        return lambda frame, x=80, y=48: pixels[(frame*96 + y)*160 + x]
+
+    def test_spotlight_moves_only_inside_selected_time_and_area(self):
+        sample = self.spotlight_frames(start=.5, end=1.5, x=.25, to_x=.75, radius_x=.12, strength=.65)
+        self.assertAlmostEqual(sample(4, 40), 128, delta=6)
+        self.assertGreater(sample(5, 40), 195)
+        self.assertAlmostEqual(sample(5, 80), 128, delta=6)
+        self.assertGreater(sample(10), 195)
+        self.assertAlmostEqual(sample(10, 40), 128, delta=6)
+        self.assertGreater(sample(14, 112), 195)
+        self.assertAlmostEqual(sample(15, 120), 128, delta=6)
+
+    def test_spotlight_softness_darkening_and_axis_radii(self):
+        sample = self.spotlight_frames(strength=-.75, softness=1, radius_x=.25, radius_y=.125)
+        self.assertLess(sample(3), 45)
+        self.assertTrue(55 < sample(3, 100) < 110)
+        self.assertAlmostEqual(sample(3, 80, 68), 128, delta=6)
+        self.assertAlmostEqual(sample(3, 130), 128, delta=6)
+
+    def test_spotlight_fades_and_hard_edge(self):
+        sample = self.spotlight_frames(start=0, end=1, fade=2, softness=0, strength=.8)
+        self.assertAlmostEqual(sample(0), 128, delta=6)
+        self.assertLess(sample(2), sample(5))
+        self.assertAlmostEqual(sample(2), sample(8), delta=6)
+        self.assertAlmostEqual(sample(5), sample(5, 100), delta=6)
+        self.assertAlmostEqual(sample(5, 122), 128, delta=6)
+
+    def test_spotlight_keeps_original_audio_and_rejects_bad_times(self):
+        reply = self.invoke("video.color.spotlight@1", "video", self.video)
+        self.assertIn("result", reply, reply)
+        def audio(path):
+            return subprocess.check_output([FFMPEG, "-v", "error", "-i", path, "-map", "0:a:0",
+                                            "-c:a", "copy", "-f", "adts", "-"])
+        self.assertEqual(audio(reply["result"]["outputs"]["video"]["path"]), audio(self.video))
+        for start, end in [(1, 1), (2, 1), (10, 12)]:
+            reply = self.invoke("video.color.spotlight@1", "video", self.video, {"start": start, "end": end})
+            self.assertEqual(reply["error"]["data"]["code"], "video.invalid-range")
+
     def test_concat_preserves_sound_after_a_silent_clip(self):
         muted = self.invoke("video.audio.mute@1", "video", self.video)["result"]["outputs"]["video"]["path"]
         res = self.invoke("video.timeline.concat@1", "video", muted, {"extra_videos": self.video})

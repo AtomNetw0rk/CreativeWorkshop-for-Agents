@@ -65,6 +65,7 @@ bindings:
   - video.audio.mute@1
   - video.audio.replace@1
   - video.color.adjust@1
+  - video.color.spotlight@1
   - video.color.apply-lut@1
   - video.composite.overlay@1
   - video.composite.stack@1
