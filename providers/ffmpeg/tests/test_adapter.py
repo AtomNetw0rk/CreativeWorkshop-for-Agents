@@ -818,6 +818,68 @@ class FFmpegAdapterTests(unittest.TestCase):
             "capability": cap, "settings": settings or {}, "output_dir": tempfile.mkdtemp(dir=self.tmp),
             "inputs": {port: {"path": path} for port, path in inputs.items()}}})[0]
 
+    def overlap_report(self, first, second, **settings):
+        reply = self.run_with("video.analyze.shot-overlap@1", {"video": first, "following": second}, settings)
+        self.assertIn("result", reply, reply)
+        with open(reply["result"]["outputs"]["report"]["path"], encoding="utf-8") as stream:
+            return json.load(stream)
+
+    def test_overlap_finds_a_moving_sequence_after_reencoding(self):
+        pattern = "testsrc2=s=192x108:r=10:d=2"
+        first = self.make_edit_clip("before", pattern + ",trim=end_frame=12", audio="sine=d=2")
+        second = self.make_edit_clip("after", pattern + ",trim=start_frame=7,setpts=PTS-STARTPTS")
+        report = self.overlap_report(first, second, tolerance=6)
+        self.assertEqual(report["status"], "candidate", report)
+        match, = report["candidates"]
+        self.assertEqual((match["frames"], match["outgoing_start_frame"]), (5, 7))
+        self.assertAlmostEqual(match["outgoing_start_seconds"], 0.7)
+        self.assertAlmostEqual(match["incoming_last_seconds"], 0.4)
+        self.assertAlmostEqual(report["outgoing_last_seconds"], 1.1)
+
+    def test_overlap_single_shared_frame_and_clean_continuation(self):
+        pattern = "testsrc2=s=192x108:r=10:d=2"
+        first = self.make_edit_clip("before", pattern + ",trim=end_frame=12")
+        for start, expected in [(11, "candidate"), (12, "none")]:
+            with self.subTest(start=start):
+                second = self.make_edit_clip("after", pattern + f",trim=start_frame={start},setpts=PTS-STARTPTS")
+                report = self.overlap_report(first, second)
+                self.assertEqual(report["status"], expected, report)
+                self.assertEqual([m["frames"] for m in report["candidates"]], [1] if start == 11 else [])
+
+    def test_overlap_marks_static_and_single_frame_clips_for_review(self):
+        hold = self.make_edit_clip("hold", "color=black:s=96x54:r=10:d=2")
+        still = self.make_edit_clip("still", "color=black:s=96x54:r=10:d=0.1")
+        for other in (hold, still):
+            report = self.overlap_report(hold, other, window=3)
+            self.assertEqual(report["status"], "ambiguous")
+            self.assertIn("flat_boundary", report["review_reasons"])
+            self.assertLessEqual(len(report["candidates"]), 3)
+
+    def test_overlap_not_fooled_by_a_small_moving_object(self):
+        base = "color=black:s=192x108:r=10:d=1,drawbox=y=40:w=12:h=12:color=white:t=fill:x="
+        left = self.make_edit_clip("left", base + "20")
+        right = self.make_edit_clip("right", base + "100")
+        self.assertEqual(self.overlap_report(left, right)["status"], "none")
+
+    def test_overlap_flags_different_timing(self):
+        pattern = "testsrc2=s=192x108:r=10:d=2"
+        first = self.make_edit_clip("before", pattern + ",trim=end_frame=12")
+        slower = self.make_edit_clip("after", pattern + ",trim=start_frame=7,setpts=2*(PTS-STARTPTS),fps=5")
+        report = self.overlap_report(first, slower, tolerance=6)
+        self.assertIn("different_timing", report["review_reasons"], report)
+        self.assertAlmostEqual(report["candidates"][0]["incoming_last_seconds"], 0.8)
+
+    def test_overlap_uses_presentation_times_across_an_irregular_gap(self):
+        pattern = "testsrc2=s=192x108:r=10:d=2"
+        first = self.make_edit_clip("before", pattern + ",trim=end_frame=12")
+        path = os.path.join(self.tmp, "variable.mp4")
+        subprocess.run([FFMPEG, "-v", "error", "-f", "lavfi", "-i", pattern,
+                        "-vf", "trim=start_frame=7,setpts='PTS-STARTPTS+if(gte(N,2),3,0)'",
+                        "-fps_mode", "vfr", "-c:v", "libx264", path], check=True, capture_output=True)
+        report = self.overlap_report(first, path, tolerance=6)
+        self.assertIn("different_timing", report["review_reasons"], report)
+        self.assertAlmostEqual(report["candidates"][0]["incoming_last_seconds"], 0.7)
+
     def frame(self, video, at):
         """One frame as (r, g, b) values."""
         raw = subprocess.check_output([FFMPEG, "-v", "error", "-ss", str(at), "-i", video, "-frames:v", "1",

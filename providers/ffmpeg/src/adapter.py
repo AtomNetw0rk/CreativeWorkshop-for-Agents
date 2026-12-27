@@ -23,6 +23,7 @@ from fontTools.ttLib import TTFont
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))      # tools run isolated: name our own folder
 import areas as hiding  # noqa: E402
 import camera  # noqa: E402
+import shot_overlap  # noqa: E402
 import edit_blueprint as edits  # noqa: E402
 
 PROVIDER = "ffmpeg"
@@ -565,6 +566,14 @@ def _scene_cuts(inp, threshold):
         raise RuntimeError("Missing timestamp for the first video frame")
     start_us = int(frames[0][0])
     return [(int(pts) - start_us) / 1_000_000 for pts, tag in frames if tag != "start"]
+
+
+def video_analyze_shot_overlap(inp, s, out_dir, following):
+    report = shot_overlap.compare(FFMPEG, inp, following, int(s.get("window", 24)), float(s.get("tolerance", 4)))
+    path = os.path.join(out_dir, "shot-overlap.json")
+    with open(path, "w", encoding="utf-8") as stream:
+        json.dump(report, stream, indent=2)
+    return {"report": {"path": path, "format": "json", "props": {"status": report["status"]}}}
 
 
 def video_analyze_detect_scenes(inp, s, out_dir):
@@ -2173,6 +2182,7 @@ HANDLERS = {
     "audio.synthesize.tone": ("spec", audio_synthesize_tone),
     "video.analyze.detect-scenes": ("video", video_analyze_detect_scenes),
     "video.analyze.edit-blueprint": ("video", video_analyze_edit_blueprint),
+    "video.analyze.shot-overlap": ("video", video_analyze_shot_overlap),
     "video.analyze.social-ready": ("video", video_analyze_social_ready),
     "video.audio.extract": ("video", video_audio_extract),
     "video.audio.mix-in": ("video", video_audio_mix_in),
