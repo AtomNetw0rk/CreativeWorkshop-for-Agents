@@ -21,6 +21,7 @@ recording. Each channel reports the number of runs, total samples in those
 runs and longest run in samples.
 
 A sustained loud tone can trigger this check. Distortion recorded at a lower
-level can escape it. A threshold of 0 requires a decoded magnitude of at least
-1.0, which the positive maximum of signed integer PCM falls just short of.
+level can escape it. At 0 dBFS, an 8-, 16-, 24- or 32-bit integer PCM
+file is checked against its two digital limits (for example +32767 and
+-32768 for 16-bit PCM). Other formats use a decoded magnitude of 1.0.
 Use `audio.analyze.loudness` for true peak and integrated loudness.

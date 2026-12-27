@@ -1137,6 +1137,23 @@ class FFmpegAdapterTests(unittest.TestCase):
         self.assertEqual(output["props"]["count"], report["count"])
         return report
 
+    def test_clipping_at_digital_ceiling_handles_both_pcm_rails(self):
+        frames = [(32767,)] * 4 + [(32766,)] * 5 + [(-32768,)] * 3
+        report = self.clipping_report(frames, threshold_db=0)
+        self.assertEqual([(e["start_sample"], e["samples"]) for e in report["events"]], [(0, 4), (9, 3)])
+        self.assertEqual(report["channel_stats"][0]["samples"], 7)
+
+    def test_clipping_distinguishes_adjacent_32_bit_codes(self):
+        path = os.path.join(self.tmp, "rails.wav")
+        with wave.open(path, "wb") as stream:
+            stream.setparams((1, 4, 8000, 0, "NONE", ""))
+            stream.writeframes(b"".join(v.to_bytes(4, "little", signed=True)
+                                      for v in [2147483646] * 4 + [2147483647] * 4))
+        reply = self.invoke("audio.analyze.clipping@1", "audio", path, {"threshold_db": 0})
+        with open(reply["result"]["outputs"]["report"]["path"], encoding="utf-8") as stream:
+            event, = json.load(stream)["events"]
+        self.assertEqual((event["start_sample"], event["samples"]), (4, 4))
+
     def test_clipping_tracks_channels_across_buffers_and_at_eof(self):
         frames = [(0, 0)] * 8191 + [(32767, 0)] * 2 + [(32767, -32768)] * 3
         report = self.clipping_report(frames)

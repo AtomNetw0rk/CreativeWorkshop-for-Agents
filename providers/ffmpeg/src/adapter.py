@@ -273,6 +273,13 @@ def audio_analyze_clipping(inp, s, out_dir):
                    "Export the recording as a WAV file and try again.")
     threshold_db = float(s.get("threshold_db", -0.1))
     threshold = 10 ** (threshold_db / 20)
+    # Integer PCM has one more negative code than positive. A recorder
+    # pinned at the top code never reaches +1.0 after normalization.
+    pcm = re.fullmatch(r"pcm_[su](8|16|24|32)(?:le|be)?", info["audio_codec"] or "")
+    positive = threshold
+    if pcm and threshold_db == 0:
+        bits = int(pcm[1])
+        positive = 1 - 2 ** (1 - bits)
     minimum = int(s.get("min_samples", 3))
     starts = [0] * channels
     signs = [0] * channels
@@ -297,9 +304,9 @@ def audio_analyze_clipping(inp, s, out_dir):
                            "start_sample": begin, "samples": end - begin,
                            "polarity": "positive" if signs[channel] > 0 else "negative"})
 
-    frame = struct.Struct(f"<{channels}f")
+    frame = struct.Struct(f"<{channels}d")
     command = [FFMPEG, "-nostdin", "-v", "error", "-i", inp, "-map", "0:a:0",
-               "-c:a", "pcm_f32le", "-f", "f32le", "pipe:1"]
+               "-c:a", "pcm_f64le", "-f", "f64le", "pipe:1"]
     position = 0
     # Keep diagnostics separate from the sample pipe without blocking on stderr.
     with tempfile.TemporaryFile() as errors:
@@ -307,7 +314,7 @@ def audio_analyze_clipping(inp, s, out_dir):
             while chunk := decoder.stdout.read(frame.size * 8192):
                 for values in frame.iter_unpack(chunk):
                     for ch, value in enumerate(values):
-                        sign = 1 if value >= threshold else -1 if value <= -threshold else 0
+                        sign = 1 if value >= positive else -1 if value <= -threshold else 0
                         if sign != signs[ch]:
                             finish(ch, position)
                             signs[ch] = sign
