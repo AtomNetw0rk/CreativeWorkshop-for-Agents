@@ -380,6 +380,27 @@ class FFmpegAdapterTests(unittest.TestCase):
             res = self.invoke("video.color.apply-lut@1", "video", self.video, {"lut_path": lut, "intensity": intensity})
             self.assertIn("result", res)
 
+    def test_video_crop_keeps_odd_offsets_on_subsampled_frames(self):
+        # The white region starts at (5, 7), also the centered origin for 32x32.
+        clip = self.make_edit_clip("border", "color=black:s=42x46:r=5:d=1,format=yuv444p,"
+                                   "drawbox=x=5:y=7:w=32:h=32:color=white:t=fill")
+        for offsets in ({"x": 5, "y": 7}, {}, {"x": 4, "y": 6}):
+            with self.subTest(offsets=offsets):
+                reply = self.invoke("video.transform.crop@1", "video", clip,
+                                    {"width": 32, "height": 32, **offsets})
+                self.assertIn("result", reply, reply)
+                path = reply["result"]["outputs"]["video"]["path"]
+                pixels = subprocess.run(
+                    [FFMPEG, "-v", "error", "-i", path, "-frames:v", "1",
+                     "-f", "rawvideo", "-pix_fmt", "gray", "-"],
+                    check=True, capture_output=True).stdout
+                self.assertEqual(len(pixels), 32 * 32)
+                # The even origin deliberately includes a black row and column.
+                border = offsets.get("x") == 4
+                self.assertEqual(pixels[16] < 128, border)
+                self.assertEqual(pixels[16 * 32] < 128, border)
+                self.assertGreater(pixels[33], 128)
+
     def test_video_reframe_and_trim_and_rotate(self):
         reframed = self.invoke("video.transform.reframe@1", "video", self.video,
                                {"aspect": "9:16", "mode": "blur", "width": 180})
