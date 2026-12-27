@@ -28,6 +28,7 @@ entry: src/adapter.py
 fusable: false
 
 bindings:
+  - audio.analyze.clipping@1
   - audio.analyze.loudness@1
   - audio.analyze.silence@1
   - audio.analyze.spectrogram@1

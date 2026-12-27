@@ -264,6 +264,70 @@ def audio_analyze_loudness(inp, s, out_dir):
     return {"loudness": {"path": path, "format": "json", "props": data}}
 
 
+def audio_analyze_clipping(inp, s, out_dir):
+    """Scan decoded samples at their native rate, keeping runs across read boundaries."""
+    info = _probe(inp)
+    channels, rate = info["channels"], info["sample_rate"]
+    if not channels or not rate:
+        raise Stop("audio.unknown-layout", "Cannot read the channel count or sample rate",
+                   "Export the recording as a WAV file and try again.")
+    threshold_db = float(s.get("threshold_db", -0.1))
+    threshold = 10 ** (threshold_db / 20)
+    minimum = int(s.get("min_samples", 3))
+    starts = [0] * channels
+    signs = [0] * channels
+    events = []
+    totals = [{"channel": ch + 1, "runs": 0, "samples": 0, "longest_run": 0}
+              for ch in range(channels)]
+    count = 0
+
+    def finish(channel, end):
+        nonlocal count
+        begin = starts[channel]
+        if not signs[channel] or end - begin < minimum:
+            return
+        count += 1
+        stats = totals[channel]
+        stats["runs"] += 1
+        stats["samples"] += end - begin
+        stats["longest_run"] = max(stats["longest_run"], end - begin)
+        # A long square wave can produce millions of candidates.
+        if len(events) < 10000:
+            events.append({"channel": channel + 1, "start": begin / rate, "end": end / rate,
+                           "start_sample": begin, "samples": end - begin,
+                           "polarity": "positive" if signs[channel] > 0 else "negative"})
+
+    frame = struct.Struct(f"<{channels}f")
+    command = [FFMPEG, "-nostdin", "-v", "error", "-i", inp, "-map", "0:a:0",
+               "-c:a", "pcm_f32le", "-f", "f32le", "pipe:1"]
+    position = 0
+    # Keep diagnostics separate from the sample pipe without blocking on stderr.
+    with tempfile.TemporaryFile() as errors:
+        with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=errors) as decoder:
+            while chunk := decoder.stdout.read(frame.size * 8192):
+                for values in frame.iter_unpack(chunk):
+                    for ch, value in enumerate(values):
+                        sign = 1 if value >= threshold else -1 if value <= -threshold else 0
+                        if sign != signs[ch]:
+                            finish(ch, position)
+                            signs[ch] = sign
+                            starts[ch] = position
+                    position += 1
+            if decoder.wait():
+                errors.seek(0)
+                raise RuntimeError(errors.read(2048).decode("utf-8", errors="replace"))
+    for ch in range(channels):
+        finish(ch, position)
+    events.sort(key=lambda event: (event["start_sample"], event["channel"]))
+    report = {"sample_rate": rate, "channels": channels, "threshold_db": threshold_db,
+              "min_samples": minimum, "count": count, "truncated": count > len(events),
+              "channel_stats": totals, "events": events}
+    path = os.path.join(out_dir, "clipping.json")
+    with open(path, "w", encoding="utf-8") as stream:
+        json.dump(report, stream, indent=2)
+    return {"report": {"path": path, "format": "json", "props": {"count": count}}}
+
+
 def audio_analyze_silence(inp, s, out_dir):
     thr = float(s.get("threshold_db", -40))
     dur = float(s.get("min_duration", 0.25))
@@ -2143,6 +2207,7 @@ def video_audio_mix_in(inp, s, out_dir, audio):
 
 HANDLERS = {
     "audio.analyze.loudness": ("audio", audio_analyze_loudness),
+    "audio.analyze.clipping": ("audio", audio_analyze_clipping),
     "audio.analyze.silence": ("audio", audio_analyze_silence),
     "audio.analyze.spectrogram": ("audio", audio_analyze_spectrogram),
     "audio.analyze.waveform": ("audio", audio_analyze_waveform),

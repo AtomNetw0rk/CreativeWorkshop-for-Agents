@@ -1121,6 +1121,50 @@ class FFmpegAdapterTests(unittest.TestCase):
         with open(first, "rb") as a, open(second, "rb") as b:
             self.assertEqual(a.read(), b.read())
 
+    def clipping_report(self, frames, **settings):
+        path = os.path.join(self.tmp, "peaks.wav")
+        with wave.open(path, "wb") as stream:
+            stream.setparams((len(frames[0]), 2, 8000, 0, "NONE", ""))
+            samples = array.array("h", (v for frame in frames for v in frame))
+            if sys.byteorder == "big":
+                samples.byteswap()
+            stream.writeframes(samples.tobytes())
+        reply = self.invoke("audio.analyze.clipping@1", "audio", path, settings)
+        self.assertIn("result", reply, reply)
+        output = reply["result"]["outputs"]["report"]
+        with open(output["path"], encoding="utf-8") as stream:
+            report = json.load(stream)
+        self.assertEqual(output["props"]["count"], report["count"])
+        return report
+
+    def test_clipping_tracks_channels_across_buffers_and_at_eof(self):
+        frames = [(0, 0)] * 8191 + [(32767, 0)] * 2 + [(32767, -32768)] * 3
+        report = self.clipping_report(frames)
+        self.assertEqual(report["count"], 2)
+        self.assertFalse(report["truncated"])
+        left, right = report["events"]
+        self.assertEqual((left["channel"], left["start_sample"], left["samples"]), (1, 8191, 5))
+        self.assertEqual((right["channel"], right["start_sample"], right["samples"]), (2, 8193, 3))
+        self.assertEqual((left["polarity"], right["polarity"]), ("positive", "negative"))
+        self.assertEqual([stats["longest_run"] for stats in report["channel_stats"]], [5, 3])
+        self.assertEqual(right["start"], 8193 / 8000)
+        self.assertEqual(right["end"], len(frames) / 8000)
+
+    def test_clipping_rejects_short_peaks_and_sign_changes(self):
+        frames = [(32767,), (-32768,), (32767,), (0,), (30000,), (30000,)]
+        self.assertEqual(self.clipping_report(frames)["events"], [])
+        report = self.clipping_report(frames, threshold_db=-1, min_samples=2)
+        self.assertEqual(report["count"], 1)
+        self.assertEqual(report["events"][0]["start_sample"], 4)
+
+    def test_clipping_bounds_the_report_but_counts_every_run(self):
+        report = self.clipping_report([(32767,), (0,)] * 10001, min_samples=1)
+        self.assertTrue(report["truncated"])
+        self.assertEqual(report["channel_stats"][0],
+                         {"channel": 1, "runs": 10001, "samples": 10001, "longest_run": 1})
+        self.assertEqual(report["count"], 10001)
+        self.assertEqual(len(report["events"]), 10000)
+
     def test_silence_removal_preserves_short_sounds(self):
         res = self.invoke("audio.edit.remove-silence@1", "audio", self.audio, {"min_duration": 1})
         self.assertAlmostEqual(res["result"]["outputs"]["audio"]["props"]["duration"], 2, delta=0.02)
