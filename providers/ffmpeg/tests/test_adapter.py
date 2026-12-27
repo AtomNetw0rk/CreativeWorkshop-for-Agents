@@ -818,6 +818,69 @@ class FFmpegAdapterTests(unittest.TestCase):
             "capability": cap, "settings": settings or {}, "output_dir": tempfile.mkdtemp(dir=self.tmp),
             "inputs": {port: {"path": path} for port, path in inputs.items()}}})[0]
 
+    def repair(self, first, second, **settings):
+        reply = self.run_with("video.timeline.replace-range@1", {"video": first, "replacement": second}, settings)
+        self.assertIn("result", reply, reply)
+        return reply["result"]["outputs"]["video"]["path"]
+
+    def white_frames(self, path):
+        pixels = subprocess.check_output([FFMPEG, "-v", "error", "-i", path, "-vf", "scale=1:1",
+                                          "-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", "gray", "-"])
+        return [i for i, value in enumerate(pixels) if value > 128], len(pixels)
+
+    def test_repair_exact_boundaries_and_original_audio(self):
+        base = self.make_edit_clip("base", "color=black:s=96x54:r=10:d=2", audio="sine=f=440:d=2")
+        patch = self.make_edit_clip("patch", "color=white:s=64x64:r=7:d=3", audio="sine=f=880:d=3")
+        output = self.repair(base, patch, start=0.4, end=1.2)
+        self.assertEqual(self.white_frames(output), (list(range(4, 12)), 20))
+
+        def packets(path):
+            return subprocess.check_output([FFMPEG, "-v", "error", "-i", path, "-map", "0:a:0",
+                                            "-c:a", "copy", "-f", "adts", "-"])
+        self.assertTrue(packets(base))
+        self.assertEqual(packets(output), packets(base))
+
+    def test_repair_short_take_either_holds_or_reveals_original(self):
+        base = self.make_edit_clip("base", "color=black:s=96x54:r=10:d=2")
+        patch = self.make_edit_clip("patch", "color=white:s=64x64:r=10:d=0.3", audio="sine=d=1")
+        for mode, stop in (("hold", 10), ("reveal", 5)):
+            with self.subTest(mode=mode):
+                output = self.repair(base, patch, start=0.2, end=1.0, short=mode)
+                self.assertEqual(self.white_frames(output), (list(range(2, stop)), 20))
+                info = subprocess.run([FFMPEG, "-i", output], capture_output=True)
+                self.assertNotIn(b"Audio:", info.stderr)
+
+    def test_repair_contain_pads_instead_of_stretching(self):
+        base = self.make_edit_clip("base", "color=red:s=96x54:r=10:d=1")
+        patch = self.make_edit_clip("patch", "color=white:s=64x64:r=10:d=2")
+        path = self.repair(base, patch, start=0, end=2, fit="contain")
+        frame = self.frame(path, 0)
+        self.assertEqual(len(frame), 96 * 54)
+        self.assertLess(max(frame[0]), 20)
+        self.assertGreater(min(frame[48]), 230)
+        self.assertEqual(self.white_frames(path)[1], 10)
+
+    def test_repair_rejects_empty_interval_even_if_sound_continues(self):
+        base = self.make_edit_clip("short", "color=black:s=64x64:r=10:d=1", audio="sine=d=2")
+        for start, end, reason in ((1, 0, "invalid"), (1.2, 1.8, "empty"), (0.01, 0.02, "empty")):
+            reply = self.run_with("video.timeline.replace-range@1", {"video": base, "replacement": self.video},
+                                  {"start": start, "end": end})
+            self.assertEqual(reply["error"]["data"]["code"], f"video.{reason}-range")
+
+    def test_repair_preserves_irregular_frame_timing(self):
+        base = os.path.join(self.tmp, "gap.mp4")
+        subprocess.run([FFMPEG, "-v", "error", "-f", "lavfi", "-i", "color=black:s=64x64:r=10:d=1",
+                        "-vf", "setpts='PTS+if(gte(N,4),3,0)'", "-fps_mode", "vfr", "-c:v", "libx264", base],
+                       check=True, capture_output=True)
+        patch = self.make_edit_clip("patch", "color=white:s=64x64:r=12:d=1")
+        output = self.repair(base, patch, start=0.45, end=0.9)
+        self.assertEqual(self.white_frames(output), ([4, 5], 10))
+
+        def stamps(path):
+            info = subprocess.run([FFMPEG, "-i", path, "-vf", "showinfo", "-f", "null", "-"], capture_output=True)
+            return [line.split(b"pts_time:")[1].split()[0] for line in info.stderr.splitlines() if b"pts_time:" in line]
+        self.assertEqual(stamps(output), stamps(base))
+
     def frame(self, video, at):
         """One frame as (r, g, b) values."""
         raw = subprocess.check_output([FFMPEG, "-v", "error", "-ss", str(at), "-i", video, "-frames:v", "1",

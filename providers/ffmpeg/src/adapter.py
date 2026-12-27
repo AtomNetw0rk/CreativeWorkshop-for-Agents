@@ -1068,6 +1068,66 @@ def video_timeline_change_speed(inp, s, out_dir):
     return {"video": _video_out(out, "mp4")}
 
 
+def _repair_canvas(info, width, height, fit):
+    # Work in display coordinates for anamorphic and upright phone footage.
+    if fit == "cover":
+        resize = (f"scale={width}:{height}:force_original_aspect_ratio=increase:"
+                  f"force_divisible_by=2,crop={width}:{height}")
+    elif fit == "contain":
+        resize = (f"scale={width}:{height}:force_original_aspect_ratio=decrease:"
+                  f"force_divisible_by=2,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:black")
+    else:
+        raise ValueError("fit must be cover or contain")
+    return _sdr(info) + _square(info) + resize + ",setsar=1,format=yuv420p"
+
+
+def video_timeline_replace_range(inp, s, out_dir, replacement):
+    start = float(s.get("start", 0))
+    end = float(s.get("end", 0.5))
+    if not 0 <= start < end <= 86400:
+        raise Stop("video.invalid-range", "The end must be later than the start",
+                   "Choose a positive interval within the original clip")
+    short = s.get("short", "hold")
+    if short not in ("hold", "reveal"):
+        raise ValueError("short must be hold or reveal")
+    source = _probe(inp, exclude_cover_art=True)
+    take = _probe(replacement, exclude_cover_art=True)
+    for info in (source, take):
+        if not info["has_video"]:
+            raise Stop("video.missing-picture", "Both files need moving picture streams",
+                       "Use a video file for the original and the replacement")
+    width, height = _even(_shown_width(source)), _even(source["height"])
+    base = _sdr(source) + f"scale={width}:{height},setsar=1,format=yuv420p"
+    patch = _repair_canvas(take, width, height, s.get("fit", "cover"))
+    # A container can outlast its picture. Verify the selection against decoded
+    # timestamps rather than guessing frame indices from the average frame rate.
+    check = _run(["-i", inp, "-map", "0:V:0", "-vf",
+                  f"select='gte(t,{start})*lt(t,{end})',showinfo=checksum=0",
+                  "-frames:v", "1", "-f", "null", "-"])
+    if not re.search(r"Parsed_showinfo_.*?\bn:\s*0\s+pts:", check):
+        raise Stop("video.empty-range", "No original frame starts in this interval",
+                   "Move the start earlier or widen the interval")
+    # Keep the original as the clock. The replacement can have a different
+    # frame rate. A fine time base avoids rounding the cut to a replacement frame.
+    # Extend only the secondary input. With shortest=1 the original picture
+    # determines the end, even if the corrected take or the audio runs longer.
+    pad = "tpad=stop=-1:stop_mode=clone" if short == "hold" else "tpad=stop=-1:stop_mode=add:color=black@0"
+    graph = (
+        f"[0:V:0]{base}[base];"
+        f"[1:V:0]settb=AVTB,setpts=PTS-STARTPTS,trim=duration={end-start:.6f},"
+        f"{patch},format=yuva420p,{pad},setpts=PTS+{start:.6f}/TB[patch];"
+        f"[base][patch]overlay=shortest=1:enable='gte(t,{start})*lt(t,{end})'[v]"
+    )
+    out = os.path.join(out_dir, "repaired.mp4")
+    args = ["-i", inp, "-i", replacement, "-filter_complex", graph, "-map", "[v]", "-map", "0:a:0?",
+            "-fps_mode:v", "passthrough", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "fast",
+            "-crf", "18", "-movflags", "+faststart"]
+    if source["has_audio"]:
+        args += ["-c:a", "copy"] if source["audio_codec"] == "aac" else ["-c:a", "aac", "-b:a", "192k"]
+    _run(args + [out], even_frame=False)
+    return {"video": _video_out(out, "mp4")}
+
+
 def video_timeline_cut_out(inp, s, out_dir):
     start = float(s.get("start", 0.5))
     end = float(s.get("end", 1.0))
@@ -2201,6 +2261,7 @@ HANDLERS = {
     "video.timeline.apply-edit-blueprint": ("video", video_timeline_apply_edit_blueprint),
     "video.timeline.change-speed": ("video", video_timeline_change_speed),
     "video.timeline.concat": ("video", video_timeline_concat),
+    "video.timeline.replace-range": ("video", video_timeline_replace_range),
     "video.timeline.cut-out": ("video", video_timeline_cut_out),
     "video.timeline.split": ("video", video_timeline_split),
     "video.timeline.trim": ("video", video_timeline_trim),
