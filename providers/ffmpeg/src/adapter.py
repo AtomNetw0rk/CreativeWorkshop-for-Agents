@@ -23,8 +23,8 @@ from fontTools.ttLib import TTFont
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))      # tools run isolated: name our own folder
 import areas as hiding  # noqa: E402
 import camera  # noqa: E402
-import shot_overlap  # noqa: E402
 import edit_blueprint as edits  # noqa: E402
+import shot_overlap  # noqa: E402
 
 PROVIDER = "ffmpeg"
 FFMPEG = imageio_ffmpeg.get_ffmpeg_exe()
