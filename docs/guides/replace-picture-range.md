@@ -9,8 +9,9 @@ bin/cw run video.timeline.replace-range original.mp4 --replacement corrected.mp4
 
 On Windows use bin\cw.cmd. The first input sets the timeline. Frames with
 presentation times at least 1 and strictly below 2 get the replacement.
-A selection with no picture is rejected. The corrected take starts at its
-first frame and plays at its own speed. Long takes are cut at the selection
+A selection with no picture is rejected. The first corrected picture lands on the
+first selected frame, even when the requested start falls between two frames.
+The take then plays at its own speed. Long takes are cut at the selection
 boundary. If the take runs out early, the default holds its last frame.
 Use `--short reveal` to return to the original instead.
 

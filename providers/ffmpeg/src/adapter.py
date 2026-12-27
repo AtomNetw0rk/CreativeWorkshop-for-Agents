@@ -1081,6 +1081,25 @@ def _repair_canvas(info, width, height, fit):
     return _sdr(info) + _square(info) + resize + ",setsar=1,format=yuv420p"
 
 
+def _first_repair_time(inp, start, end):
+    # A container can outlast its picture. Verify the selection against decoded
+    # timestamps rather than guessing frame indices from the average frame rate.
+    check = _run(["-i", inp, "-map", "0:V:0", "-vf",
+                  f"select='gte(t,{start})*lt(t,{end})',showinfo=checksum=0",
+                  "-frames:v", "1", "-f", "null", "-"])
+    stamp = re.search(r"Parsed_showinfo_.*?\bn:\s*0\s+pts:\s*(-?\d+)", check)
+    if not stamp:
+        raise Stop("video.empty-range", "No original frame starts in this interval",
+                   "Move the start earlier or widen the interval")
+    clock = re.search(r"config in time_base:\s*(\d+)/(\d+)", check)
+    if not clock or not int(clock[2]):
+        raise Stop("video.unknown-clock", "Cannot read the original picture clock",
+                   "Convert the source to a video with presentation timestamps")
+    # Round down to a microsecond. Rounding up can put the first replacement
+    # just after the selected frame when the original uses a fractional rate.
+    return int(stamp[1]) * int(clock[1]) * 1_000_000 // int(clock[2])
+
+
 def video_timeline_replace_range(inp, s, out_dir, replacement):
     start = float(s.get("start", 0))
     end = float(s.get("end", 0.5))
@@ -1099,14 +1118,7 @@ def video_timeline_replace_range(inp, s, out_dir, replacement):
     width, height = _even(_shown_width(source)), _even(source["height"])
     base = _sdr(source) + f"scale={width}:{height},setsar=1,format=yuv420p"
     patch = _repair_canvas(take, width, height, s.get("fit", "cover"))
-    # A container can outlast its picture. Verify the selection against decoded
-    # timestamps rather than guessing frame indices from the average frame rate.
-    check = _run(["-i", inp, "-map", "0:V:0", "-vf",
-                  f"select='gte(t,{start})*lt(t,{end})',showinfo=checksum=0",
-                  "-frames:v", "1", "-f", "null", "-"])
-    if not re.search(r"Parsed_showinfo_.*?\bn:\s*0\s+pts:", check):
-        raise Stop("video.empty-range", "No original frame starts in this interval",
-                   "Move the start earlier or widen the interval")
+    anchor = _first_repair_time(inp, start, end)
     # Keep the original as the clock. The replacement can have a different
     # frame rate. A fine time base avoids rounding the cut to a replacement frame.
     # Extend only the secondary input. With shortest=1 the original picture
@@ -1115,7 +1127,7 @@ def video_timeline_replace_range(inp, s, out_dir, replacement):
     graph = (
         f"[0:V:0]{base}[base];"
         f"[1:V:0]settb=AVTB,setpts=PTS-STARTPTS,trim=duration={end-start:.6f},"
-        f"{patch},format=yuva420p,{pad},setpts=PTS+{start:.6f}/TB[patch];"
+        f"{patch},format=yuva420p,{pad},setpts=PTS+{anchor}[patch];"
         f"[base][patch]overlay=shortest=1:enable='gte(t,{start})*lt(t,{end})'[v]"
     )
     out = os.path.join(out_dir, "repaired.mp4")

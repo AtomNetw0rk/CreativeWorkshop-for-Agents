@@ -828,6 +828,18 @@ class FFmpegAdapterTests(unittest.TestCase):
                                           "-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", "gray", "-"])
         return [i for i, value in enumerate(pixels) if value > 128], len(pixels)
 
+    def test_repair_preserves_fractional_source_cadence(self):
+        base = self.make_edit_clip("base", "color=black:s=96x54:r=30000/1001:d=1")
+        patch = self.make_edit_clip("patch", "color=white:s=64x64:r=10:d=1")
+        output = self.repair(base, patch, start=0.1001, end=0.3003)
+        self.assertEqual(self.white_frames(output), (list(range(3, 9)), 30))
+
+    def test_repair_starts_at_first_selected_picture(self):
+        base = self.make_edit_clip("base", "color=black:s=96x54:r=5:d=2")
+        patch = self.make_edit_clip("patch", "color=white:s=64x64:r=25:d=0.04")
+        output = self.repair(base, patch, start=0.01, end=0.5, short="reveal")
+        self.assertEqual(self.white_frames(output), ([1], 10))
+
     def test_repair_exact_boundaries_and_original_audio(self):
         base = self.make_edit_clip("base", "color=black:s=96x54:r=10:d=2", audio="sine=f=440:d=2")
         patch = self.make_edit_clip("patch", "color=white:s=64x64:r=7:d=3", audio="sine=f=880:d=3")
