@@ -23,6 +23,7 @@ from fontTools.ttLib import TTFont
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))      # tools run isolated: name our own folder
 import areas as hiding  # noqa: E402
 import camera  # noqa: E402
+import color_scopes  # noqa: E402
 import edit_blueprint as edits  # noqa: E402
 
 PROVIDER = "ffmpeg"
@@ -1845,6 +1846,31 @@ def _check(rule, want, v):
     return None
 
 
+def video_analyze_color_scopes(inp, s, out_dir):
+    at = float(s.get("time", 0))
+    info = _probe(inp, exclude_cover_art=True)
+    if not info["has_video"]:
+        raise Stop("video.missing-picture", "No video stream", "Choose a video with a picture")
+    factor = min(448 / _shown_width(info), 256 / info["height"])
+    width = max(1, round(_shown_width(info) * factor))
+    height = max(1, round(info["height"] * factor))
+    vf = _sdr(info) + f"scale={width}:{height}:flags=area,format=rgb24"
+    cmd = [FFMPEG, "-nostdin", "-v", "error", "-ss", str(at), "-i", inp, "-map", "0:V:0",
+           "-vf", vf, "-frames:v", "1", "-f", "rawvideo", "pipe:1"]
+    rgb = subprocess.check_output(cmd)
+    if len(rgb) != 3 * width * height:
+        raise Stop("video.no-frame", "No picture at that time", "Choose a time earlier in the clip")
+    out = os.path.abspath(os.path.join(out_dir, "scopes.png"))
+    with tempfile.TemporaryDirectory(dir=out_dir) as stage:
+        shutil.copyfile(os.path.join(FILES, "Poppins-ExtraBold.ttf"), os.path.join(stage, "label.ttf"))
+        with open(os.path.join(stage, "plots.rgb"), "wb") as stream:
+            stream.write(color_scopes.chart(rgb, width, height))
+        _run(["-f", "rawvideo", "-pixel_format", "rgb24", "-video_size",
+              f"{color_scopes.WIDTH}x{color_scopes.HEIGHT}", "-i", "plots.rgb",
+              "-vf", color_scopes.titles(at), "-frames:v", "1", out], cwd=stage)
+    return {"image": {"path": out, "format": "png", "props": _png_props(out)}}
+
+
 def video_analyze_social_ready(inp, s, out_dir):
     info = _probe(inp)
     if not info["has_video"]:
@@ -2173,6 +2199,7 @@ HANDLERS = {
     "audio.synthesize.tone": ("spec", audio_synthesize_tone),
     "video.analyze.detect-scenes": ("video", video_analyze_detect_scenes),
     "video.analyze.edit-blueprint": ("video", video_analyze_edit_blueprint),
+    "video.analyze.color-scopes": ("video", video_analyze_color_scopes),
     "video.analyze.social-ready": ("video", video_analyze_social_ready),
     "video.audio.extract": ("video", video_audio_extract),
     "video.audio.mix-in": ("video", video_audio_mix_in),

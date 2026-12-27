@@ -1125,6 +1125,46 @@ class FFmpegAdapterTests(unittest.TestCase):
         res = self.invoke("audio.edit.remove-silence@1", "audio", self.audio, {"min_duration": 1})
         self.assertAlmostEqual(res["result"]["outputs"]["audio"]["props"]["duration"], 2, delta=0.02)
 
+    def test_scopes_luma_keeps_horizontal_position_and_channel_levels(self):
+        import color_scopes as scopes
+        pixels = bytes([0, 0, 0, 255, 255, 255, 255, 0, 0] * 2)
+        red, green, blue, luma, chroma = scopes.distributions(pixels, 3)
+        self.assertEqual(luma, {(0, 255): 2, (1, 0): 2, (2, 201): 2})
+        self.assertEqual(red[2, 0], 2)
+        self.assertEqual(green[2, 255], 2)
+        self.assertEqual(blue[2, 255], 2)
+        self.assertEqual(chroma[128, 127], 4)
+        self.assertEqual(sum(chroma.values()), 6)
+
+    def test_scopes_opposing_chroma_and_neutral_axis(self):
+        import color_scopes as scopes
+        for level in range(256):
+            self.assertEqual(scopes.components(level, level, level), (level, 128, 128))
+        self.assertEqual(scopes.components(255, 0, 0)[2], 255)
+        self.assertEqual(scopes.components(0, 255, 255)[2], 0)
+        self.assertEqual(scopes.components(0, 0, 255)[1], 255)
+        self.assertEqual(scopes.components(255, 255, 0)[1], 0)
+
+    def test_scopes_sample_portrait_frame_without_counting_padding(self):
+        clip = self.make_edit_clip("levels", "color=black:s=64x128:r=10:d=1,"
+                                   "drawbox=color=white:t=fill:enable='gte(t,0.5)'")
+        for at, level in [(0, 0), (0.5, 255)]:
+            reply = self.invoke("video.analyze.color-scopes@1", "video", clip, {"time": at})
+            self.assertIn("result", reply, reply)
+            image = reply["result"]["outputs"]["image"]
+            self.assertEqual((image["props"]["width"], image["props"]["height"]), (1472, 800))
+            pixels = subprocess.check_output([FFMPEG, "-v", "error", "-i", image["path"],
+                                              "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"])
+            def sample(x, y):
+                return pixels[(1472*y+x)*3]
+            self.assertAlmostEqual(sample(256, 200), level, delta=3)
+            self.assertGreater(max(sample(518, 92+y) for y in range(256) if abs(y-(255-level)) <= 3), 160)
+            self.assertLess(sample(518, 92+level), 60)
+
+    def test_scopes_time_past_picture_reports_a_fix(self):
+        reply = self.invoke("video.analyze.color-scopes@1", "video", self.video, {"time": 30})
+        self.assertEqual(reply["error"]["data"]["code"], "video.no-frame")
+
     def test_spectrogram_size_includes_legend(self):
         res = self.invoke("audio.analyze.spectrogram@1", "audio", self.audio, {"width": 320, "height": 120})
         props = res["result"]["outputs"]["image"]["props"]
