@@ -25,6 +25,7 @@ bindings:
   - audio.analyze.pitch@1
   - audio.analyze.key@1
   - video.audio.sync@1
+  - video.timeline.multicam@1
 
 version: 0.2.0
 status: experimental
