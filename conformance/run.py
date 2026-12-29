@@ -37,6 +37,7 @@ FIXTURES = {
     "Any": os.path.join(ROOT, "conformance", "fixtures", "image", "landscape.png"),
 }
 CAPABILITY_FIXTURES = {
+    "image.segment.sheet-panels": os.path.join(ROOT, "conformance", "fixtures", "image", "sheet-panels.png"),
     "design.code.qr-batch": os.path.join(ROOT, "conformance", "fixtures", "data", "forms.csv"),
     "video.transform.flatten-360": os.path.join(ROOT, "conformance", "fixtures", "video", "room-360.mp4"),
     "video.composite.green-screen": os.path.join(ROOT, "conformance", "fixtures", "video", "green-screen.mp4"),

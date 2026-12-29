@@ -325,6 +325,19 @@ class FFmpegAdapterTests(unittest.TestCase):
                     return max(map(abs, array.array("h", heard)))
                 self.assertLess(loudest(sound - 0.05, sound), loudest(sound - 0.8, sound - 0.6) / 5)
 
+    def test_audio_fade_out_longer_than_the_sound_still_ends_in_silence(self):
+        for seconds, fade_out in ((0.4, 1.5), (0.4, 60), (0.1, 0.25), (1.0, 0.25)):
+            with self.subTest(seconds=seconds, fade_out=fade_out):
+                sound = os.path.join(self.tmp, "brief.wav")
+                subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", f"sine=440:r=48000:d={seconds}", sound], check=True)
+                res = self.invoke("audio.edit.fade@1", "audio", sound, {"fade_in": 0, "fade_out": fade_out})
+                heard = array.array("h", subprocess.check_output(
+                    [FFMPEG, "-v", "error", "-i", res["result"]["outputs"]["audio"]["path"], "-f", "s16le", "-"]))
+                self.assertEqual(len(heard), round(seconds * 48000))
+                start, end = max(map(abs, heard[:480])), max(map(abs, heard[-48:]))
+                self.assertGreater(start, 3500)             # it begins at full volume
+                self.assertLess(end, start / 20)            # and the last thousandth of a second is nearly silent
+
     def test_every_split_clip_has_the_length_asked_for(self):
         for rate in ("24", "30", "30000/1001"):
             with self.subTest(rate=rate):
@@ -1038,6 +1051,31 @@ class FFmpegAdapterTests(unittest.TestCase):
             ):
                 with self.subTest(name=name, capability=capability, settings=settings):
                     video = self.invoke(capability, "video", clip, settings)["result"]["outputs"]["video"]["path"]
+                    flash, beep = self.flash_and_beep_times(video)
+                    self.assertAlmostEqual(flash, expected, delta=0.1)
+                    self.assertAlmostEqual(beep, expected, delta=0.1)
+
+    def test_sound_that_starts_later_keeps_its_place_when_extracted(self):
+        for name in ("late.mp4", "late.ts", "late.mkv"):
+            clip = self.flash_and_beep(name)
+            for fmt in ("wav", "mp3"):
+                with self.subTest(name=name, format=fmt):
+                    audio = self.invoke("video.audio.extract@1", "video", clip, {"format": fmt})["result"]["outputs"]["audio"]["path"]
+                    heard = subprocess.check_output([FFMPEG, "-v", "error", "-i", audio, "-ar", "8000", "-ac", "1", "-f", "u8", "-"])
+                    # The beep is at 2 seconds in the video, so captions made from this sound fit the picture.
+                    self.assertAlmostEqual(next(n for n, level in enumerate(heard) if level > 150) / 8000, 2, delta=0.1)
+                    self.assertAlmostEqual(len(heard) / 8000, 4, delta=0.15)
+        only_sound = os.path.join(self.tmp, "beep.m4a")
+        audio = self.invoke("video.audio.extract@1", "video", only_sound)["result"]["outputs"]["audio"]["path"]
+        heard = subprocess.check_output([FFMPEG, "-v", "error", "-i", audio, "-ar", "8000", "-ac", "1", "-f", "u8", "-"])
+        self.assertAlmostEqual(next(n for n, level in enumerate(heard) if level > 150) / 8000, 0.5, delta=0.1)
+
+    def test_sound_that_starts_later_stays_with_the_picture_played_backwards(self):
+        for name in ("late.mp4", "late.ts"):
+            clip = self.flash_and_beep(name)
+            for mode, expected in (("reverse", 0), ("boomerang", 2)):
+                with self.subTest(name=name, mode=mode):
+                    video = self.invoke("video.timeline.reverse@1", "video", clip, {"mode": mode})["result"]["outputs"]["video"]["path"]
                     flash, beep = self.flash_and_beep_times(video)
                     self.assertAlmostEqual(flash, expected, delta=0.1)
                     self.assertAlmostEqual(beep, expected, delta=0.1)
@@ -2344,6 +2382,26 @@ class FFmpegAdapterTests(unittest.TestCase):
                 self.assertAlmostEqual(peaks[0], peaks[1], delta=0.01)
                 self.assertAlmostEqual(peaks[0], peaks[2], delta=0.01)
 
+    def test_mono_made_stereo_is_as_loud_on_both_sides_as_it_was(self):
+        for codec in ("pcm_s16le", "pcm_s24le", "pcm_f32le"):
+            with self.subTest(codec=codec):
+                path = os.path.join(self.tmp, f"one-{codec}.wav")
+                subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=1,volume=12dB",
+                                "-ac", "1", "-c:a", codec, path], check=True)
+                before = array.array("f", subprocess.check_output([FFMPEG, "-v", "error", "-i", path, "-f", "f32le", "-"]))
+                res = self.invoke("audio.format.channels@1", "audio", path, {"channels": 2})
+                out = res["result"]["outputs"]["audio"]
+                after = array.array("f", subprocess.check_output([FFMPEG, "-v", "error", "-i", out["path"], "-f", "f32le", "-"]))
+                left, right = after[0::2], after[1::2]
+                self.assertEqual(left, right)
+                self.assertEqual(len(left), len(before))
+                self.assertAlmostEqual(max(left), max(before), delta=max(before) * 0.01)
+                # Back to one channel it is the recording that went in.
+                back = self.invoke("audio.format.channels@1", "audio", out["path"], {"channels": 1})
+                again = array.array("f", subprocess.check_output(
+                    [FFMPEG, "-v", "error", "-i", back["result"]["outputs"]["audio"]["path"], "-f", "f32le", "-"]))
+                self.assertAlmostEqual(max(again), max(before), delta=max(before) * 0.01)
+
     def test_normalize_keeps_the_input_sample_rate(self):
         res = self.invoke("audio.master.normalize@1", "audio", self.audio)
         self.assertEqual(res["result"]["outputs"]["audio"]["props"]["sample_rate"], 16000)
@@ -2806,6 +2864,28 @@ class FFmpegAdapterTests(unittest.TestCase):
         start = next(i for i, value in enumerate(sound) if abs(value) > 1600)
         self.assertAlmostEqual(start / 48000, 0.5, delta=0.001)
         self.assertLessEqual(max(map(abs, sound)), 16500)  # -6 dB
+
+    def test_a_thumbnail_can_be_taken_while_the_last_picture_is_on_screen(self):
+        def level(reply):
+            still = subprocess.check_output([FFMPEG, "-v", "error", "-i", reply["result"]["outputs"]["image"]["path"],
+                                             "-vf", "scale=1:1", "-f", "rawvideo", "-pix_fmt", "gray", "-"])
+            return round(still[0], -1)
+
+        # Four pictures, each brighter than the one before. Every one is shown for a second, or for a thirtieth.
+        for rate, name, times in ((1, "slides.mp4", (3, 3.5, 3.99)), (1, "slides.mkv", (3.5,)), (1, "slides.ts", (3.5,)),
+                                  (30, "quick.mp4", (0.11, 0.125)), (0.2, "slow.mp4", (15.5, 19.9))):
+            clip = os.path.join(self.tmp, name)
+            subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i",
+                            f"nullsrc=s=64x64:r={rate}:d={4 / rate},geq=lum='50*(N+1)':cb=128:cr=128",
+                            "-pix_fmt", "yuv420p", clip], check=True)
+            for at in times:
+                with self.subTest(name=name, at=at):
+                    self.assertAlmostEqual(level(self.invoke("video.frames.thumbnail@1", "video", clip, {"time": at})), 200, delta=10)
+            small = self.invoke("video.frames.thumbnail@1", "video", clip, {"time": times[-1], "width": 32})
+            self.assertEqual(small["result"]["outputs"]["image"]["props"]["width"], 32)
+            for late in (4 / rate, 4 / rate + 1):
+                with self.subTest(name=name, late=late):
+                    self.assertIn("no frame at", self.invoke("video.frames.thumbnail@1", "video", clip, {"time": late})["error"]["message"])
 
     def test_times_past_the_end_are_rejected(self):
         for cap, port, path, settings in (

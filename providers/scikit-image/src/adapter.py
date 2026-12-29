@@ -35,7 +35,19 @@ def _read(path):
             if im.mode in ("P", "PA") or "transparency" in im.info:
                 im = im.convert("RGBA" if im.has_transparency_data else "RGB")
             return np.asarray(im), True
-    arr = io.imread(path)
+    try:
+        arr = io.imread(path)
+    except ValueError:
+        # The TIFF reader needs an extra package for LZW and JPEG compression. Pillow reads both by itself.
+        with Image.open(path) as im:
+            if im.format != "TIFF":
+                raise
+            turn = im.getexif().get(ExifTags.Base.Orientation)      # read first: Pillow turns a TIFF as it loads
+            if im.mode in ("P", "PA"):
+                im = im.convert("RGBA" if im.has_transparency_data else "RGB")
+            arr = np.asarray(im)
+        if turn in UPRIGHT:        # _load_rgb turns every picture itself, so hand this one back as it is stored
+            arr = {5: UPRIGHT[5], 6: UPRIGHT[8], 7: UPRIGHT[7], 8: UPRIGHT[6]}.get(turn, UPRIGHT[turn])(arr)
     return (arr[0] if arr.ndim == 4 else arr), False     # every GIF comes as a stack of frames, even with one
 
 
@@ -503,12 +515,35 @@ def restore_deblur(inp, s, out_dir):
     return _save_png(result, alpha, out_dir, icc=_profile(inp), dpi=_resolution(inp))
 
 
+def convert_paint_by_numbers(inp, s, out_dir):
+    if os.path.dirname(__file__) not in sys.path:
+        sys.path.insert(0, os.path.dirname(__file__))    # python -I leaves the adapter's own folder out
+    import paint_by_numbers
+    rgb, alpha = _load_rgb(inp)
+    # Turned into bytes in strips, as copies of a large photo in decimal numbers would take gigabytes.
+    picture = Image.fromarray(np.concatenate(
+        [util.img_as_ubyte(np.clip(strip, 0, 1)) for strip in np.array_split(rgb, min(64, len(rgb)))]))
+    del rgb
+    if alpha is not None:
+        paper = Image.new("RGB", picture.size, "white")
+        paper.paste(picture, mask=Image.fromarray(util.img_as_ubyte(np.clip(alpha, 0, 1))))
+        picture = paper
+    icc = _profile(inp)
+    if icc:
+        try:
+            picture = ImageCms.profileToProfile(picture, memory.BytesIO(icc), ImageCms.createProfile("sRGB"))
+        except ImageCms.PyCMSError:
+            pass            # a damaged profile: viewers show the colours as they are
+    return {"vector": paint_by_numbers.draw(picture, s, out_dir)}
+
+
 HANDLERS = {
     "image.composite.clean-plate": composite_clean_plate,
     "image.analyze.compare": analyze_compare,
     "image.analyze.sharpness": analyze_sharpness,
     "image.color.match": color_match,
     "image.composite.mockup": composite_mockup,
+    "image.convert.paint-by-numbers": convert_paint_by_numbers,
     "image.convert.screen-print": screen_print.separate,
     "image.filter.denoise": filter_denoise,
     "image.restore.deblur": restore_deblur,

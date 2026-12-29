@@ -3,6 +3,7 @@
     .cw/envs/pillow/bin/python -I providers/pillow/tests/test_adapter.py
 """
 import io
+import itertools
 import json
 import os
 import random
@@ -16,6 +17,9 @@ import zipfile
 import zlib
 
 from PIL import Image, ImageChops, ImageCms, ImageDraw, ImageEnhance, ImageOps, ImageStat
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from test_sheet_panels import SheetPanelsTest  # noqa: E402,F401
 
 ADAPTER = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src", "adapter.py")
 
@@ -1065,6 +1069,44 @@ class Adapter(unittest.TestCase):
                 out = self.invoke("image.format.convert@1", {"format": fmt, "quality": 90}, path=path)["result"]["outputs"]["image"]
                 self.assertEqual(out["props"]["mode"], "RGB")
                 self.assertEqual(_open_copy(out["path"]).mode, "RGB")
+
+    def print_profile(self):
+        """A small profile of a printer whose inks are duller than plain arithmetic assumes."""
+        clut = bytearray()
+        for c, m, y, k in itertools.product((0, 1), repeat=4):      # the first ink changes slowest
+            clut += bytes((round(255 * (1 - k) * (1 - 0.25 * (c + m + y))), 128 + 50 * (m - c), 128 + 30 * (2 * y - c - m)))
+        ramp = bytes(range(256))
+        table = (b"mft1" + bytes(4) + bytes((4, 3, 2, 0)) + struct.pack(">9i", 65536, 0, 0, 0, 65536, 0, 0, 0, 65536)
+                 + ramp * 4 + bytes(clut) + ramp * 3)
+        table += bytes(-len(table) % 4)
+        tags = struct.pack(">I", 1) + struct.pack(">4sII", b"A2B0", 128 + 4 + 12, len(table))
+        header = (struct.pack(">I4sI4s4s4s", 128 + len(tags) + len(table), b"lcms", 0x02400000, b"prtr", b"CMYK", b"Lab ")
+                  + struct.pack(">6H", 2000, 1, 1, 0, 0, 0) + b"acsp" + bytes(28)
+                  + struct.pack(">3i", 63190, 65536, 54061) + bytes(48))
+        return header + tags + table
+
+    def test_cmyk_to_jpeg_reads_the_inks_through_their_profile_like_png(self):
+        for name, inks in (("cyan", (255, 0, 0, 0)), ("orange", (0, 140, 255, 0)), ("dark", (60, 40, 40, 160))):
+            path = os.path.join(self.dir, f"{name}.tif")
+            Image.new("CMYK", (16, 16), inks).save(path, icc_profile=self.print_profile())
+            shown = {}
+            for fmt in ("png", "jpeg", "webp"):
+                out = self.invoke("image.format.convert@1", {"format": fmt, "quality": 95}, path=path)["result"]["outputs"]["image"]
+                self.assertEqual(out["props"]["mode"], "RGB")
+                shown[fmt] = _open_copy(out["path"]).convert("RGB").getpixel((8, 8))
+            tiles = self.invoke("image.geometry.slice@1", {"columns": 1, "rows": 1, "format": "jpeg"}, path=path)
+            with zipfile.ZipFile(tiles["result"]["outputs"]["archive"]["path"]) as archive:
+                shown["tile"] = Image.open(io.BytesIO(archive.read(archive.namelist()[0]))).convert("RGB").getpixel((8, 8))
+            for fmt in ("jpeg", "webp", "tile"):
+                with self.subTest(inks=name, format=fmt):
+                    self.assertTrue(all(abs(a - b) <= 8 for a, b in zip(shown[fmt], shown["png"])), (shown[fmt], shown["png"]))
+        # Without a profile there is only the arithmetic, and a TIFF keeps its inks and their profile.
+        plain = os.path.join(self.dir, "plain.tif")
+        Image.new("CMYK", (16, 16), (255, 0, 0, 0)).save(plain)
+        out = self.invoke("image.format.convert@1", {"format": "jpeg", "quality": 95}, path=plain)["result"]["outputs"]["image"]
+        self.assertTrue(all(abs(a - b) <= 4 for a, b in zip(_open_copy(out["path"]).getpixel((8, 8)), (0, 255, 255))))
+        kept = _open_copy(self.invoke("image.format.convert@1", {"format": "tiff", "quality": 95}, path=path)["result"]["outputs"]["image"]["path"])
+        self.assertEqual((kept.mode, kept.info.get("icc_profile")), ("CMYK", self.print_profile()))
 
     def test_numbered_zip_frames_keep_numeric_order(self):
         frames = os.path.join(self.dir, "numbered.zip")

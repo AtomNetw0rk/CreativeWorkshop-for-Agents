@@ -454,6 +454,7 @@ def audio_edit_fade(inp, s, out_dir):
     if fi > 0:
         filters.append(f"afade=t=in:st=0:d={fi}:curve={curve}")
     if fo > 0:
+        fo = min(fo, dur) if dur > 0 else fo        # a fade longer than the sound would be cut off before it is silent
         st = max(0.0, dur - fo)
         filters.append(f"afade=t=out:st={st:.4f}:d={fo}:curve={curve}")
     af = ",".join(filters) if filters else "anull"
@@ -557,7 +558,11 @@ def audio_format_channels(inp, s, out_dir):
     out = os.path.join(out_dir, "audio.wav")
     # For 32-bit recordings FFmpeg adds the channels up without making room for the sum, so say that 1 is the loudest.
     mix = f"aresample=out_chlayout={'mono' if ch == 1 else 'stereo'}:rematrix_maxval=1"
-    _run(["-i", inp, "-vn", "-af", mix, "-ac", str(ch), "-c:a", _probe(inp)["wav_codec"], out])
+    info = _probe(inp)
+    if ch == 2 and info["channels"] == 1:
+        # FFmpeg would put a single channel on both sides 3 dB quieter. Both sides get it as loud as it is.
+        mix = "pan=stereo|c0=c0|c1=c0"
+    _run(["-i", inp, "-vn", "-af", mix, "-ac", str(ch), "-c:a", info["wav_codec"], out])
     return {"audio": _audio_out(out, "wav")}
 
 
@@ -576,14 +581,14 @@ def _audio_codec(fmt, inp):
     return (_probe(inp)["wav_codec"] if fmt == "wav" else codec), lossy
 
 
-def _encode_lossy(args, codec, bitrate, out):
+def _encode_lossy(args, codec, bitrate, out, after=()):
     try:
-        _run(args + ["-b:a", bitrate, out])
+        _run(args + ["-b:a", bitrate, out, *after])
     except RuntimeError:
         # These refuse bitrates that are too high for the sample rate or channel count: step down.
         if codec not in ("libvorbis", "libopus") or not bitrate.endswith("k") or float(bitrate[:-1]) <= 32:
             raise
-        _encode_lossy(args, codec, f"{int(float(bitrate[:-1]) * 0.75)}k", out)
+        _encode_lossy(args, codec, f"{int(float(bitrate[:-1]) * 0.75)}k", out, after)
 
 
 def audio_format_convert(inp, s, out_dir):
@@ -996,11 +1001,12 @@ def video_audio_extract(inp, s, out_dir):
     fmt = s.get("format", "wav")
     codec, lossy = _audio_codec(fmt, inp)
     out = os.path.join(out_dir, f"audio.{fmt}")
-    args = ["-i", inp, "-vn", "-c:a", codec]
+    # Sound that starts after the picture keeps the silence before it, so that captions made from it fit the video.
+    args = ["-i", inp, "-vn", "-af", SOUND_FROM_START, "-c:a", codec]
     if lossy:
-        _encode_lossy(args, codec, "192k", out)
+        _encode_lossy(args, codec, "192k", out, _picture_in_play())
     else:
-        _run(args + [out])
+        _run(args + [out, *_picture_in_play()])
     return {"audio": _audio_out(out, fmt)}
 
 
@@ -1509,6 +1515,14 @@ def video_frames_thumbnail(inp, s, out_dir):
         args += ["-vf", ",".join(vf_parts)]
     args += ["-frames:v", "1", out]
     _run(args)
+    if not os.path.isfile(out) and 0 <= t < info["duration"]:
+        # No picture starts at or after this time, but the video has not ended: its last picture is still on screen.
+        look = [part for part in vf_parts if not part.startswith("trim=")]
+        for back in (1, 10, None):          # read the end only, and all of it when the last picture stays longer
+            _run([*(["-sseof", f"-{back}"] if back else []), *_picture(inp, info), "-map", "0:V:0",
+                  *(["-vf", ",".join(look)] if look else []), "-update", "1", out])
+            if os.path.isfile(out):
+                break
     if not os.path.isfile(out):
         raise ValueError(f"no frame at {t}s; the video is {info['duration']:.2f}s long")
     return {"image": {"path": out, "format": "png", "props": _png_props(out)}}
@@ -1897,6 +1911,15 @@ def video_timeline_loop(inp, s, out_dir):
 
 # The sound of a recording often starts after the picture. Fill that gap with silence before a filter restarts the clock.
 SOUND_FROM_START = "aresample=async=1:first_pts=0"
+
+
+def _picture_in_play(source=0):
+    """A second output that reads one picture, if there is any, and keeps nothing.
+
+    In a transport stream FFmpeg counts from the first stream that is used. With only the sound in use,
+    sound that starts late would count from its own start and lose the silence before it.
+    """
+    return ["-map", f"{source}:V:0?", "-frames:v", "1", "-f", "null", "-"]
 
 
 def video_timeline_change_speed(inp, s, out_dir):
@@ -2842,7 +2865,7 @@ def _reversed_sound(inp, length, folder):
     os.mkdir(audio)
     _run(["-i", inp, "-map", "0:a:0", "-af", f"{SOUND_FROM_START},apad,atrim=end={length:.6f}",
           "-c:a", "pcm_f32le", "-f", "segment", "-segment_time", str(REVERSE_AUDIO_SECONDS),
-          "-reset_timestamps", "1", os.path.join(audio, "%08d.wav")])
+          "-reset_timestamps", "1", os.path.join(audio, "%08d.wav"), *_picture_in_play()])
     listing = os.path.join(audio, "reverse.txt")
     pieces = sorted(os.listdir(audio), reverse=True)
     with open(listing, "w", encoding="ascii") as index:
@@ -2891,7 +2914,7 @@ def video_timeline_reverse(inp, s, out_dir):
         encode = _video_encode_args("mp4") if times == 1 else ["-c:v", "libx264", "-preset", "ultrafast", "-qp", "0",
                                                                 "-pix_fmt", "yuv420p", "-c:a", "pcm_s16le"]
         _run([*args, "-filter_complex", ";".join(graph), "-map", "[p]", *(["-map", "[q]"] if sound else ["-an"]),
-              "-r", f"{fps:g}", *encode, turn], even_frame=False)
+              "-r", f"{fps:g}", *encode, turn, *(_picture_in_play(2) if sound and boomerang else [])], even_frame=False)
         if times > 1:
             _run(["-stream_loop", str(times - 1), "-i", turn, *_video_encode_args("mp4"), out], even_frame=False)
     return {"video": _video_out(out, "mp4")}

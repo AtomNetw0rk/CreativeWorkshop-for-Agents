@@ -34,6 +34,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from image_inputs import _float_to_16bit, _open, _text_font, _to_8bit  # noqa: E402
 from brand_kit import design_brand_apply_kit, design_brand_extract_kit  # noqa: E402
 from print_sheet import print_sheet  # noqa: E402
+from sheet_panels import panel_rectangles  # noqa: E402
 
 PROVIDER = "pillow"
 
@@ -1481,6 +1482,29 @@ def sprite_unpack(image, atlas_path, output_dir):
             "props": {"format": "zip", "frame_count": len(frames), "bytes": os.path.getsize(out)}}
 
 
+def extract_sheet_panels(ref, settings, output_dir):
+    image = ImageOps.exif_transpose(_open(ref, require_single_frame=True))
+    if image.info.get("png_depth_loss") or image.mode not in ("1", "L", "LA", "P", "RGB", "RGBA"):
+        raise ValueError("Convert the sheet to an 8-bit RGB, grayscale or palette PNG before splitting")
+    panels = panel_rectangles(image, settings)
+    out = os.path.join(output_dir, "panels.zip")
+    with tempfile.TemporaryDirectory(dir=output_dir) as work:
+        staged = os.path.join(work, "panels.zip")
+        with zipfile.ZipFile(staged, "w") as archive:
+            for panel in panels:
+                x, y = panel["x"], panel["y"]
+                tile = image.crop((x, y, x + panel["width"], y + panel["height"]))
+                _write_tile(archive, panel["file"], tile, "png", image.info.get("resolution"))
+            info = zipfile.ZipInfo("manifest.json", date_time=(2020, 1, 1, 0, 0, 0))
+            archive.writestr(info, json.dumps({
+                "sheet": {"width": image.width, "height": image.height},
+                "panels": panels,
+            }, indent=2))
+        os.replace(staged, out)
+    return {"path": out, "format": "zip",
+            "props": {"format": "zip", "panel_count": len(panels), "bytes": os.path.getsize(out)}}
+
+
 def inspect_color_profile(icc_path, output_dir):
     prof = ImageCms.getOpenProfile(icc_path)
     data = {
@@ -1681,6 +1705,7 @@ SPECIAL = (
     "image.format.convert",
     "image.geometry.slice",
     "image.composite.print-sheet",
+    "image.segment.sheet-panels",
     "image.web.icon-set",
     "image.animated.extract-frames",
     "image.animated.assemble",
@@ -1702,6 +1727,9 @@ def invoke(params):
     capability = params["capability"].split("@")[0]
     settings = params.get("settings", {})
     output_dir = params["output_dir"]
+
+    if capability == "image.segment.sheet-panels":
+        return {"outputs": {"archive": extract_sheet_panels(params["inputs"]["image"], settings, output_dir)}}
 
     if capability == "design.typeset.text-image":
         return {"outputs": {"image": typeset_text_image(params["inputs"]["text"]["path"], settings, output_dir)}}
@@ -1755,8 +1783,10 @@ def invoke(params):
     if (image.mode in ("P", "PA", "1") and capability in NEEDS_PIXELS) or (image.mode == "CMYK" and (
             capability in IMAGE_TO_IMAGE and capability != "image.color.convert-profile"
             or capability == "animation.sprite.unpack"
-            or capability == "image.geometry.slice" and settings.get("format", "png") != "jpeg"
-            or capability == "image.format.convert" and settings["format"] in ("png", "webp"))):
+            or capability == "image.geometry.slice"
+            # Only a TIFF keeps the inks and their profile. A JPEG is written as RGB like the others, and
+            # has to read the inks through the profile too, or the same file gets other colours as a JPEG.
+            or capability == "image.format.convert" and settings["format"] != "tiff")):
         image = _to_rgb(image)
 
     if capability in IMAGE_TO_IMAGE:
