@@ -34,6 +34,7 @@ import sprite_sheet as sprites  # noqa: E402
 import speed_ramp as ramps  # noqa: E402
 import camera_move as moves  # noqa: E402
 import auto_clip as clipping  # noqa: E402
+import slideshow as slides  # noqa: E402
 
 PROVIDER = "ffmpeg"
 FFMPEG = imageio_ffmpeg.get_ffmpeg_exe()
@@ -1735,6 +1736,93 @@ def _loop_point(pictures, shortest, lookahead):
     best = min(scores.values())
     # Several cycles match about equally well, so keep the longest of them.
     return max(end for end, score in scores.items() if score <= best * 1.1 + 0.1)
+
+
+def _slide_picture(picture, path, width, height, fit):
+    """Write one picture at twice the video's size, so that a slow zoom stays smooth."""
+    width, height = width * 2, height * 2
+    if fit == "contain":
+        shape = (f"scale={width}:{height}:force_original_aspect_ratio=decrease:flags=lanczos,"
+                 f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:black")
+    else:
+        shape = (f"scale={width}:{height}:force_original_aspect_ratio=increase:flags=lanczos,"
+                 f"crop={width}:{height}")
+    # premultiply puts see-through parts on black
+    _run(["-i", picture, "-map", "0:V:0", "-vf",
+          f"format=rgba,premultiply=inplace=1,format=rgb24,scale=iw*sar:ih,setsar=1,{shape}",
+          "-frames:v", "1", path])
+
+
+def video_timeline_slideshow(inp, s, out_dir, audio=None, beats=None):
+    pictures = [inp] + _split_paths(str(s.get("extra_images") or ""))
+    if len(pictures) > slides.MOST_PICTURES:
+        raise Stop("video.too-many-pictures", f"a slideshow takes up to {slides.MOST_PICTURES} pictures",
+                   "use fewer pictures")
+    for number, picture in enumerate(pictures, 1):
+        if not os.path.isfile(picture) or not _probe(picture)["has_video"]:
+            raise Stop("video.no-picture", f"picture {number} cannot be read", "give an image file for every picture")
+    music = None
+    if audio:
+        sound = _probe(audio)
+        if not sound["has_audio"] or not sound["duration"]:
+            raise Stop("video.no-sound", "the music file has no sound", "choose a file with an audio track")
+        music = sound["duration"]
+    fps = int(s.get("fps", 30))
+    try:
+        times = slides.read_beats(beats) if beats else None
+        runs = slides.plan(len(pictures), fps=fps, seconds=float(s.get("seconds", 1.0)),
+                           every=int(s.get("beats_per_picture", 1)), first=int(s.get("first_beat", 1)),
+                           beats=times, music=music)
+    except ValueError as exc:
+        raise Stop("video.bad-beats", str(exc), "make the file with audio.analyze.beats on the same music")
+    except OverflowError as exc:
+        raise Stop("video.too-long", str(exc), "use shorter music or fewer pictures")
+    punch, drift = float(s.get("punch", 0.04)), float(s.get("drift", 0.0))
+    fit = str(s.get("fit", "cover"))
+    out = os.path.join(out_dir, "slideshow.mp4")
+    with tempfile.TemporaryDirectory(dir=out_dir) as folder:
+        width, height = int(s.get("width", 0)), int(s.get("height", 0))
+        if not width or not height:
+            # decode the first picture, so that a phone photo that is stored sideways keeps its upright shape
+            first = os.path.join(folder, "size.png")
+            _run(["-i", pictures[0], "-vf", "scale=iw*sar:ih", "-frames:v", "1", first])
+            shown = _png_props(first)
+            width, height = slides.dimensions(shown["width"], shown["height"], width, height)
+        width, height = max(2, width // 2 * 2), max(2, height // 2 * 2)
+        made = {}
+        args = [FFMPEG, "-hide_banner", "-loglevel", "error", "-y",
+                "-f", "image2pipe", "-framerate", str(fps), "-c:v", "png", "-i", "-"]
+        if audio:
+            args += ["-i", audio, "-map", "0:v:0", "-map", "1:a:0", "-af", "apad"]
+        args += ["-vf", "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p"]
+        args += _video_encode_args("mp4", crf=18)
+        args += ["-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
+                 "-t", f"{sum(n for _, n in runs) / fps:.6f}", out]
+        with open(os.path.join(folder, "ffmpeg.log"), "w+b") as log:
+            encoder = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=log)
+            try:
+                for index, (number, frames) in enumerate(runs):
+                    if number not in made:
+                        made[number] = os.path.join(folder, f"{number}.png")
+                        _slide_picture(pictures[number], made[number], width, height, fit)
+                    zoom = slides.zoom_expression(punch if index else 0, drift, fps)     # the video opens at rest
+                    move = (f"zoompan=z='{zoom}':x='iw/2-iw/zoom/2':y='ih/2-ih/zoom/2'"
+                            f":d={frames}:s={width}x{height}:fps={fps}")
+                    subprocess.run([FFMPEG, "-hide_banner", "-loglevel", "error", "-nostdin", "-i", made[number],
+                                    "-vf", move, "-frames:v", str(frames), "-c:v", "png",
+                                    "-f", "image2pipe", "-"], stdout=encoder.stdin, check=True)
+                encoder.stdin.close()
+                encoder.wait()
+            finally:
+                if encoder.poll() is None:
+                    encoder.kill()
+                    encoder.wait()
+            if encoder.returncode:
+                log.seek(0)
+                raise RuntimeError("ffmpeg failed: " + log.read()[-800:].decode("utf-8", "replace"))
+    result = _video_out(out, "mp4")
+    result["props"].update({"pictures": len(pictures), "changes": len(runs) - 1})
+    return {"video": result}
 
 
 def video_timeline_loop(inp, s, out_dir):
@@ -4343,6 +4431,7 @@ HANDLERS = {
     "video.timeline.loop": ("video", video_timeline_loop),
     "video.timeline.reverse": ("video", video_timeline_reverse),
     "video.timeline.replace-range": ("video", video_timeline_replace_range),
+    "video.timeline.slideshow": ("image", video_timeline_slideshow),
     "video.timeline.slow-motion": ("video", video_timeline_slow_motion),
     "video.timeline.cut-out": ("video", video_timeline_cut_out),
     "video.timeline.freeze-frame": ("video", video_timeline_freeze_frame),

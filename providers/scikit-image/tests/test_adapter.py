@@ -707,5 +707,76 @@ class DeblurTests(AdapterTestCase):
         self.assertIn("too large for a picture of 150 x 110", self.restored(path, size=50))
 
 
+class SurfaceMapTests(AdapterTestCase):
+    """Shapes whose slopes are known, painted as height."""
+
+    def maps(self, gray, name="texture.png", **settings):
+        import numpy as np
+        path = os.path.join(self.tmp, name)
+        Image.fromarray(np.clip(np.asarray(gray) * 255, 0, 255).astype(np.uint8)).save(path)
+        reply = self.invoke("material.texture.maps@1", settings, path)
+        if "error" in reply:
+            return reply["error"]["message"]
+        return {name: np.asarray(Image.open(out["path"])) for name, out in reply["result"]["outputs"].items()}
+
+    @staticmethod
+    def dome(size=256):
+        import numpy as np
+        y, x = np.mgrid[:size, :size] / (size - 1) * 2 - 1
+        return np.exp(-(x * x + y * y) * 6) * 0.8 + 0.1
+
+    def test_a_dome_faces_outwards_on_every_side(self):
+        made = self.maps(self.dome(), strength=4)
+        normal, middle = made["normal"].astype(int), 128
+        self.assertEqual(normal.shape, (256, 256, 3))
+        self.assertGreater(made["height"].max(), 60000)            # 16 bits
+        self.assertGreater(normal[middle, 170, 0], 140)       # the right side faces right
+        self.assertLess(normal[middle, 86, 0], 115)
+        self.assertGreater(normal[86, middle, 1], 140)        # the upper side faces up
+        self.assertLess(normal[170, middle, 1], 115)
+        self.assertTrue((abs(normal[middle, middle] - (128, 128, 255)) <= 3).all())
+        length = ((normal / 127.5 - 1) ** 2).sum(axis=2) ** 0.5
+        self.assertLess(abs(length - 1).max(), 0.02)
+
+    def test_invert_strength_and_the_other_direction_of_green(self):
+        plain, dent = self.maps(self.dome(), strength=4)["normal"].astype(int), self.maps(self.dome(), strength=4, invert=True)["normal"].astype(int)
+        self.assertLess(abs(plain[..., :2] + dent[..., :2] - 255).max(), 3)
+        unreal = self.maps(self.dome(), strength=4, green="down")["normal"].astype(int)
+        self.assertLess(abs(plain[..., 1] + unreal[..., 1] - 255).max(), 2)
+        self.assertTrue((plain[..., 0] == unreal[..., 0]).all())
+        deep = self.maps(self.dome(), strength=10)["normal"].astype(int)
+        self.assertGreater(deep[128, 170, 0], plain[128, 170, 0] + 15)
+
+    def test_a_larger_photo_of_the_same_texture_looks_the_same(self):
+        small, large = self.maps(self.dome(128), smooth=0)["normal"], self.maps(self.dome(512), smooth=0)["normal"]
+        for at in ((32, 64), (64, 90), (80, 50)):
+            one, two = small[at].astype(int), large[at[0] * 4 + 2, at[1] * 4 + 2].astype(int)
+            self.assertLess(abs(one - two).max(), 8, at)
+
+    def test_a_tileable_texture_keeps_edges_that_fit(self):
+        import numpy as np
+        y, x = np.mgrid[:128, :128] / 128 * 2 * np.pi
+        waves = 0.5 + 0.3 * np.sin(3 * x + 1) * np.cos(2 * y + 0.5)
+        moved = np.roll(waves, (40, 57), axis=(0, 1))
+        first, second = self.maps(waves), self.maps(moved)
+        for name in ("normal", "height", "occlusion"):
+            shifted = np.roll(first[name], (40, 57), axis=(0, 1)).astype(int)
+            limit = 300 if name == "height" else 2
+            self.assertLessEqual(abs(shifted - second[name].astype(int)).max(), limit, name)
+
+    def test_cracks_are_shaded_and_a_plain_picture_is_refused(self):
+        import numpy as np
+        stones = np.full((256, 256), 0.7)
+        stones[:, 120:130] = stones[60:70] = 0.2
+        shade = self.maps(stones)["occlusion"].astype(int)
+        self.assertLess(shade[200, 125], shade[200, 40] - 60)
+        self.assertGreater(shade[200, 40], 240)
+        self.assertIn("one even brightness", self.maps(np.full((64, 64), 0.5)))
+        lit = np.linspace(0.2, 0.8, 256)[None].repeat(256, 0)      # light from one side is not a ramp
+        rough = lit + np.random.default_rng(1).normal(0, 0.05, (256, 256))
+        height = self.maps(rough, tileable=False)["height"].astype(float)
+        self.assertLess(abs(height[:, 64:96].mean() - height[:, 160:192].mean()), 0.06 * 65535)
+
+
 if __name__ == "__main__":
     unittest.main()

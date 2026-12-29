@@ -48,6 +48,7 @@ test("common tasks find the intended utility", () => {
     "trim video": "video.timeline.trim",
     "remove noise from audio": "audio.restore.denoise",
     "make my podcast louder": "audio.podcast.clean-and-loud",
+    "make a song shorter": "audio.edit.fit-length",
     "remove background": "image.background.remove",
     "word to pdf": "document.convert.office-to-pdf",
     "docx to pdf": "document.convert.office-to-pdf",

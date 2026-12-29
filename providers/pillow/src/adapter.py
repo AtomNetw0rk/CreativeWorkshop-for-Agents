@@ -31,8 +31,9 @@ from PIL import (
 )
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from image_inputs import _open, _text_font, _to_8bit  # noqa: E402
+from image_inputs import _float_to_16bit, _open, _text_font, _to_8bit  # noqa: E402
 from brand_kit import design_brand_apply_kit, design_brand_extract_kit  # noqa: E402
+from print_sheet import print_sheet  # noqa: E402
 
 PROVIDER = "pillow"
 
@@ -1679,6 +1680,7 @@ SPECIAL = (
     "image.compress.web-budget",
     "image.format.convert",
     "image.geometry.slice",
+    "image.composite.print-sheet",
     "image.web.icon-set",
     "image.animated.extract-frames",
     "image.animated.assemble",
@@ -1731,7 +1733,7 @@ def invoke(params):
 
     if capability not in IMAGE_TO_IMAGE and capability not in SPECIAL:
         raise LookupError(capability)
-    single_frame = (capability in ("image.format.convert", "image.filter.glitch", "animation.sprite.unpack")
+    single_frame = (capability in ("image.format.convert", "animation.sprite.unpack") or capability in IMAGE_TO_IMAGE
                     or capability.startswith("image.geometry."))
     image = _open(params["inputs"]["image"], require_single_frame=single_frame)
     source_format = (image.format or "").lower()
@@ -1745,6 +1747,9 @@ def invoke(params):
         raise ValueError("Cannot preserve 16-bit color PNG samples. Convert to 8-bit explicitly before editing.")
     if not keeps_depth:
         image = _to_8bit(image)
+    elif image.mode == "F" and capability != "image.analyze.properties" and settings.get("format") != "tiff":
+        # Only a TIFF can keep these as they are, and a report is about the file itself.
+        image = _float_to_16bit(image)
     if capability in NEEDS_PIXELS and image.mode in ("RGB", "L") and _has_alpha(image):
         image = image.convert("RGBA" if image.mode == "RGB" else "LA")
     if (image.mode in ("P", "PA", "1") and capability in NEEDS_PIXELS) or (image.mode == "CMYK" and (
@@ -1774,6 +1779,14 @@ def invoke(params):
 
     if capability == "animation.sprite.unpack":
         return {"outputs": {"frames": sprite_unpack(image, params["inputs"]["atlas"]["path"], output_dir)}}
+
+    if capability == "image.composite.print-sheet":
+        sheet, dpi, facts = print_sheet(_to_rgb(image), settings)
+        if _rgb_profile(image):
+            sheet.info["icc_profile"] = _rgb_profile(image)
+        made = _save(sheet, output_dir, resolution=(dpi, dpi))
+        made["props"].update(facts)
+        return {"outputs": {"image": made}}
 
     if capability == "image.web.icon-set":
         return {"outputs": {"archive": web_icon_set(image, settings, output_dir)}}
