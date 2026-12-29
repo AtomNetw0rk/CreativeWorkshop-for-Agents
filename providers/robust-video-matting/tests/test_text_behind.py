@@ -41,6 +41,28 @@ class TextBehind(unittest.TestCase):
         print(f"31 frames: max title drift {max(drift):.6f} px, last {drift[-1]:.6f} px")
         self.assertLess(max(drift), 2)
 
+    def test_firelight_and_moving_flames(self):
+        rng = np.random.default_rng(3)
+        scene = cv2.GaussianBlur(rng.integers(0, 256, (240, 400, 3), dtype=np.uint8), (0, 0), 2).astype(np.float32)
+        scene = np.clip((scene - 128) * 2.5 + 70, 0, 255)
+        flames = cv2.GaussianBlur(rng.integers(0, 256, (600, 130, 3), dtype=np.uint8), (0, 0), 2)
+        alpha = np.zeros((240, 400, 1), np.float32)
+        alpha[80:, 40:110] = 1
+        points = np.float32([[[120, 60], [340, 60], [120, 180], [340, 180]]])
+        for pan in (0, 1.5):
+            camera = Camera()
+            for n in range(24):
+                matrix = np.float32([[1, 0, pan * n], [0, 1, -.3 * pan * n]])
+                light = 1 + .5 * np.sin(n / 3)
+                frame = cv2.warpAffine(scene, matrix, (400, 240), borderMode=cv2.BORDER_REFLECT) * light
+                frame += rng.normal(0, 2, frame.shape)
+                frame = np.clip(frame, 0, 255).astype(np.uint8)
+                frame[60:, 200:330] = flames[300 - 9 * n:480 - 9 * n]
+                pose = camera.follow(frame, alpha, n / 24)
+                drift = np.linalg.norm(cv2.transform(points, pose) - cv2.transform(points, matrix), axis=2).max()
+                self.assertLess(drift, 1)
+            self.assertEqual(camera.moving, pan > 0)
+
     def test_still(self):
         for wall in (True, False):
             camera = Camera()
@@ -144,6 +166,54 @@ class TextBehind(unittest.TestCase):
                 self.assertEqual(clip.streams.video[0].frames, 6)
                 self.assertAlmostEqual(clip.duration / av.time_base, .4, places=2)
         self.assertEqual(*files)
+
+    def ffmpeg(self, *args):
+        subprocess.run([matting.ffmpeg(), "-y", "-v", "error", *map(str, args)], check=True)
+
+    def picture(self, path):
+        raw = subprocess.run([matting.ffmpeg(), "-v", "error", "-i", str(path), "-frames:v", "1", "-f", "rawvideo",
+                              "-pix_fmt", "rgb24", "-"], check=True, capture_output=True).stdout
+        return np.frombuffer(raw, np.uint8).reshape(270, 480, 3).astype(float)
+
+    def test_colours_stay_the_same_away_from_the_title(self):
+        for matrix, reach in (("bt709", "tv"), ("smpte170m", "tv"), ("bt709", "pc")):
+            with self.subTest(matrix=matrix, reach=reach):
+                path = self.folder / "colour.mp4"
+                self.ffmpeg("-i", FACE, "-t", "0.2", "-vf", f"scale=out_color_matrix={matrix}:out_range={reach}",
+                            "-c:v", "libx264", "-crf", "12", "-colorspace", matrix, "-color_range", reach, path)
+                out = self.run_title(path, text="A", size=5, position="top-left")
+                change = self.picture(out["video"]["path"]) - self.picture(path)
+                self.assertLess(np.abs(change[60:].mean(axis=(0, 1))).max(), 1)
+
+    def test_late_picture_stays_in_step_with_the_sound(self):
+        path = self.folder / "late.mkv"
+        self.ffmpeg("-itsoffset", "0.4", "-t", "0.2", "-i", FACE, "-f", "lavfi", "-i", "sine=440:d=0.8",
+                    "-map", "0:v", "-map", "1:a", "-c:v", "libx264", "-c:a", "aac", path)
+        with av.open(self.run_title(path, text="A")["video"]["path"]) as clip:
+            first = next(clip.decode(video=0))
+            self.assertAlmostEqual(first.time, .4, delta=.05)
+
+    def test_a_clip_cut_without_encoding_is_accepted(self):
+        path = self.folder / "cut.mp4"
+        self.ffmpeg("-ss", "0.6", "-i", FACE, "-t", "0.4", "-c", "copy", path)
+        with av.open(str(path)) as clip:
+            count = sum(1 for _ in clip.decode(video=0))
+            self.assertLess(count, clip.streams.video[0].frames)       # the file holds pictures that are not shown
+        with av.open(self.run_title(path, text="A")["video"]["path"]) as clip:
+            self.assertEqual(clip.streams.video[0].frames, count)
+
+    def test_hdr_and_damaged_files_are_refused(self):
+        path = self.folder / "hdr.mp4"
+        self.ffmpeg("-i", FACE, "-t", "0.2", "-c:v", "libx264", "-bsf:v",
+                    "h264_metadata=colour_primaries=9:transfer_characteristics=16:matrix_coefficients=9", path)
+        with self.assertRaisesRegex(adapter.ProviderError, "HDR.*PQ"):
+            self.run_title(path)
+        path = self.folder / "whole.mkv"
+        self.ffmpeg("-i", FACE, "-c", "copy", path)
+        path.write_bytes(path.read_bytes()[:-3000])
+        with self.assertRaises(adapter.ProviderError):
+            self.run_title(path, text="A")
+        self.assertFalse((self.folder / "video.mp4").exists())
 
     def test_no_person_and_times(self):
         path = self.folder / "wall.mp4"

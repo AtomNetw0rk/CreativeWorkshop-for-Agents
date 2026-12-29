@@ -20,6 +20,27 @@ DEFAULTS = dict(text="TITLE", size=14, color="#FFFFFF", position="center",
                 start=0, end=0, enter="none", edge_softness=1, follow_camera=True)
 
 
+MATRICES = {1: "bt709", 4: "fcc", 5: "bt470bg", 6: "smpte170m", 7: "smpte240m", 9: "bt2020", 10: "bt2020"}
+BRIGHT = {16: "PQ", 18: "HLG"}         # HDR brightness curves
+
+
+class Repaint:
+    """Convert pictures with rounding and full colour detail, so that untouched areas keep their colour."""
+    def __init__(self, width, height, before, after, options):
+        self.graph = av.filter.Graph()
+        source = self.graph.add_buffer(width=width, height=height, format=before, time_base=Fraction(1, 1000))
+        scale = self.graph.add("scale", f"{options}:flags=bicubic+accurate_rnd+full_chroma_int+full_chroma_inp")
+        shape = self.graph.add("format", after)
+        sink = self.graph.add("buffersink")
+        for one, two in ((source, scale), (scale, shape), (shape, sink)):
+            one.link_to(two)
+        self.graph.configure()
+
+    def __call__(self, frame):
+        self.graph.push(frame)
+        return self.graph.pull()
+
+
 class TimedClip(matting.Clip):
     """Use Clip's display geometry, but feed people() each original presentation time."""
     def __init__(self, path, source):
@@ -31,9 +52,13 @@ class TimedClip(matting.Clip):
         self.rotation = 0
         self.origin = None
         self.rate = self.stream.average_rate or Fraction(self.rate)
-        self.matrix = self.stream.codec_context.colorspace
-        if self.matrix not in (1, 4, 5, 7):
-            self.matrix = 5
+        context = self.stream.codec_context
+        if int(context.color_trc) in BRIGHT:
+            raise ValueError(f"This is an HDR video ({BRIGHT[int(context.color_trc)]}). Convert it to SDR first.")
+        self.matrix = MATRICES.get(int(context.colorspace), "smpte170m")
+        self.range = "pc" if int(context.color_range) == 2 or context.pix_fmt.startswith("yuvj") else "tv"
+        self.lead = 0.         # seconds of sound before the first picture
+        self.read = None
         self.stream.codec_context.options = {"err_detect": "explode"}
         if self.stream.duration and self.stream.duration * self.stream.time_base > matting.LONGEST:
             raise ValueError("Video exceeds five minutes. Trim it first.")
@@ -46,18 +71,21 @@ class TimedClip(matting.Clip):
             if self.origin is None:
                 self.origin = frame.pts
                 self.rotation = frame.rotation
+                self.lead = float(frame.pts * frame.time_base) - (self.source.start_time or 0) / av.time_base
+                self.read = Repaint(frame.width, frame.height, frame.format.name, "rgb24",
+                                    f"in_color_matrix={self.matrix}:in_range={self.range}")
             pts = frame.pts - self.origin
             duration = frame.duration or round(1 / self.rate / frame.time_base)
             self.duration = float((pts + duration) * frame.time_base)
             if self.duration > matting.LONGEST + .001:
                 raise ValueError("Video exceeds five minutes. Trim it first.")
-            rgb = np.rot90(frame.to_ndarray(format="rgb24", src_colorspace=self.matrix), self.rotation // 90)
+            rgb = np.rot90(self.read(frame).to_ndarray(), self.rotation // 90)
             if rgb.shape[1::-1] != self.size:
                 rgb = cv2.resize(rgb, self.size)
             self.queue.append((rgb, pts, duration))
             count += 1
             yield rgb
-        if not count or (self.stream.frames and count < self.stream.frames):
+        if not count:
             raise matting.DecodeError("Incomplete video")
 
 
@@ -94,6 +122,8 @@ def encode(clip, target, settings, ink, color):
         video.codec_context.sample_aspect_ratio = src.sample_aspect_ratio or Fraction(1)
         for tag in ("color_range", "colorspace", "color_primaries", "color_trc"):
             setattr(video.codec_context, tag, getattr(src.codec_context, tag))
+        write = Repaint(src.width, src.height, "rgb24", video.pix_fmt,
+                        f"out_color_matrix={clip.matrix}:out_range={clip.range}")
         durations = {}
 
         def mux(frame):
@@ -119,8 +149,7 @@ def encode(clip, target, settings, ink, color):
             if raw.shape[1::-1] != (src.width, src.height):
                 raw = cv2.resize(raw, (src.width, src.height))
             frame = av.VideoFrame.from_ndarray(np.ascontiguousarray(raw), format="rgb24")
-            frame = frame.reformat(format=video.pix_fmt, dst_colorspace=clip.matrix,
-                                   dst_color_range=src.codec_context.color_range)
+            frame = write(frame)
             frame.pts, frame.time_base = pts, src.time_base
             durations[pts] = duration
             mux(frame)
@@ -157,7 +186,7 @@ def run(path, settings, out_dir, font=None):
         report["fonts"] = names
         sound = ["-c:a", "copy"] if source.streams.audio and source.streams.audio[0].name == "aac" else ["-c:a", "aac"]
         args = [matting.ffmpeg(), "-v", "error", "-xerror", "-display_rotation", str(clip.rotation),
-                "-i", str(tmp / "silent.mp4"), "-i", path, "-map", "0:v", "-map", "1:a:0?", "-c:v", "copy",
+                "-itsoffset", f"{clip.lead:.6f}", "-i", str(tmp / "silent.mp4"), "-i", path, "-map", "0:v", "-map", "1:a:0?", "-c:v", "copy",
                 *sound, "-fflags", "+bitexact", "-movflags", "+faststart", str(tmp / "video.mp4")]
         finished = subprocess.run(args, capture_output=True)
         if finished.returncode or b"ended prematurely" in finished.stderr:
