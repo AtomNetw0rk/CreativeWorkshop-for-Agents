@@ -3416,6 +3416,129 @@ def video_color_apply_lut(inp, s, out_dir):
     return {"video": _video_out(out, "mp4")}
 
 
+def _line_place(s, length):
+    """Where the line stands at each moment, as a share of the picture that still shows the first version."""
+    movement, sweep, hold = s.get("movement", "back-and-forth"), float(s.get("sweep", 2)), float(s.get("hold", 0.7))
+    if movement == "middle":
+        return "0.5"
+    if movement == "once":
+        # A clip that is too short for the whole move still ends on the second version.
+        shrink = min(1, length / (sweep + 2 * hold))
+        return f"(0.5+0.5*cos(PI*clip((t-{hold * shrink:.6f})/{sweep * shrink:.6f},0,1)))"
+    # A short clip gets one faster round, so that the second version is always seen whole.
+    shrink = min(1, length / (2 * (sweep + hold)))
+    sweep, hold = sweep * shrink, hold * shrink
+    half = sweep + hold
+    there = f"clip((mod(t,{2 * half:.6f})-{hold:.6f})/{sweep:.6f},0,1)"
+    back = f"clip((mod(t,{2 * half:.6f})-{half + hold:.6f})/{sweep:.6f},0,1)"
+    return f"(0.5+0.5*cos(PI*({there}-{back})))"
+
+
+def _comparison(before, after, s, out_dir, stills):
+    infos = [_probe(before), _probe(after)]
+    for info, name in zip(infos, ("first", "second")):
+        if not info["has_video"]:
+            raise Stop("video.no-picture", f"the {name} file has no picture", "choose two versions of the same picture or video")
+    if stills:
+        round_trip = float(s.get("sweep", 2)) + 2 * float(s.get("hold", 0.7))
+        if s.get("movement", "back-and-forth") == "back-and-forth":
+            round_trip = 2 * (float(s.get("sweep", 2)) + float(s.get("hold", 0.7)))
+        length, fps = float(s.get("duration", 0)) or round_trip, int(s.get("fps", 30))
+    else:
+        length, fps = min(info["duration"] for info in infos), max(map(_playback_rate, infos))
+    if length * fps < 1:
+        raise Stop("video.too-short", "one of the videos has no length", "choose two videos that play")
+
+    # The bigger version sets the frame, so an enlarged picture is not made small again.
+    shown = max(((_shown_width(info), info["height"]) for info in infos), key=lambda size: size[0] * size[1])
+    scale = min(1, int(s.get("largest_side", 1920)) / max(shown))
+    wide, high = _even(shown[0] * scale), _even(shown[1] * scale)
+    down = s.get("direction", "sideways") == "down"
+    across = high if down else wide
+
+    color = _hex(s.get("line_color", "#ffffff"), "line_color")
+    red, green, blue = (int(color[n:n + 2], 16) for n in (0, 2, 4))
+    dark = 30 if red * 0.299 + green * 0.587 + blue * 0.114 > 128 else 235        # the arrows on the handle
+    knob = max(16, _even(min(wide, high) * 0.075))
+    font, size, margin = _system_font(), max(12, round(min(wide, high) * 0.045)), max(6, round(min(wide, high) * 0.035))
+
+    def label(text, second):
+        text = " ".join(str(text).split())
+        if not text:
+            return ""
+        placed, letters = f"x={margin}:y={margin}", size
+        if second:
+            placed = f"x={margin}:y=h-text_h-{margin}" if down else f"x=w-text_w-{margin}:y={margin}"
+        chosen = ""
+        if font:
+            _require_font_chars(text, font)
+            text, letters = _fit_title(text, size, font, (wide if down else wide // 2, high // 3), margin, False)
+            chosen = "fontfile='" + font.replace("\\", "/").replace(":", "\\:") + "':"
+        return (f",drawtext={chosen}text='{_ff_escape(text)}':expansion=none:fontsize={letters}:fontcolor=white:"
+                f"box=1:boxcolor=black@0.45:boxborderw={max(4, letters // 3)}:{placed}")
+
+    parts = []
+    for number, (info, name) in enumerate(zip(infos, ("before_label", "after_label"))):
+        look = _sdr(info) + _square(info)
+        if stills:              # a cut-out is shown on white, not with the colours hidden behind it
+            parts.append(f"[{number}:V:0]{look}format=rgba,split[c{number}][d{number}];[c{number}]lutrgb=r=255:g=255:b=255:a=255[e{number}];"
+                         f"[e{number}][d{number}]overlay=format=gbrp,trim=end_frame=1,loop=-1:1,setpts=N/({fps:g}*TB),fps={fps:g}[f{number}]")
+            look = f"[f{number}]"
+        else:
+            look = f"[{number}:V:0]{look}fps={fps:g}:start_time=0,"
+        words = label(s.get(name, name.split("_")[0].title()), bool(number))
+        parts.append(f"{look}scale={wide}:{high}:force_original_aspect_ratio=increase:flags=lanczos:out_color_matrix=bt709:out_range=tv,"
+                     f"crop={wide}:{high},setsar=1,format=yuv444p{words}[p{number}]")
+    at = f"trunc({across}*{_line_place(s, length)})"
+    if down:
+        moved, over, strip = f"pad={wide}:{2 * high}:0:0,crop={wide}:{high}:0:'{at}':exact=1", f"x=0:y='{at}'", f"x=0:y='{at}-h/2'"
+    else:
+        moved, over, strip = f"pad={2 * wide}:{high}:0:0,crop={wide}:{high}:'{at}':0:exact=1", f"x='{at}':y=0", f"x='{at}-w/2':y=0"
+    # A line, a round handle on it and two arrows that point away from each other.
+    middle, long = knob / 2 - 0.5, (wide if down else high)
+    thick = max(2, min(wide, high) / 270)
+    along, side = f"abs(Y-{long / 2 - 0.5})", f"abs(X-{middle})"
+    arrows = f"between({side},{knob * 0.1:.3f},{knob * 0.32:.3f})*lte({along},({knob * 0.32:.3f}-{side})*0.9)"
+    drawn = [f"if({arrows},{dark},{value})" for value in (red, green, blue)]
+    cover = f"255*max(clip({thick / 2 + 0.5:.3f}-{side},0,1),clip({knob / 2}-hypot({along},{side}),0,1))"
+    parts += [f"[p1]{moved}[m]", f"[p0][m]overlay={over}:eval=frame:format=yuv444:shortest=1[both]",
+              f"color=c=white:s={knob}x{long}:r=1:d=1,format=rgba,geq=r='{drawn[0]}':g='{drawn[1]}':b='{drawn[2]}':a='{cover}'"
+              f"{',transpose=1' if down else ''},loop=-1:1,setpts=N/({fps:g}*TB)[line]",
+              f"[both][line]overlay={strip}:eval=frame:format=yuv444:shortest=1,format=yuv420p[v]"]
+    sound, heard = ["-an"], None
+    if not stills and s.get("sound", "after") != "none":
+        order = (1, 0) if s.get("sound", "after") == "after" else (0, 1)
+        heard = next((n for n in order if infos[n]["has_audio"]), None)
+        if heard is not None:
+            parts.append(f"[{heard}:a:0]{SOUND_FROM_START},apad[a]")
+            sound = ["-map", "[a]"]
+    out = os.path.join(out_dir, "video.mp4")
+    _run(["-i", before, "-i", after, "-filter_complex", ";".join(parts), "-map", "[v]", *sound, "-t", f"{length:.6f}",
+          *_video_encode_args("mp4", crf=18), "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", out])
+    result = _video_out(out, "mp4")
+    ratios = [_shown_width(info) / info["height"] for info in infos]
+    result["props"].update({"sound_from": None if heard is None else ("before", "after")[heard],
+                            "cropped": max(ratios) / min(ratios) > 1.02})
+    return {"video": result}
+
+
+def video_composite_before_after(inp, s, out_dir, after):
+    return _comparison(inp, after, s, out_dir, False)
+
+
+def image_effects_before_after(inp, s, out_dir, after):
+    with tempfile.TemporaryDirectory(dir=out_dir) as stage:
+        upright = []
+        for path, name in ((inp, "first"), (after, "second")):
+            if _camera_picture_frames(["-i", path]) != 1:
+                raise Stop("image.animated", f"the {name} picture is an animation or damaged",
+                           "choose a still picture, or convert both to video and use video.composite.before-after")
+            # FFmpeg turns a phone photo only while decoding, so its size is known after that.
+            upright.append(os.path.join(stage, f"{name}.png"))
+            _run(["-i", path, "-map", "0:V:0", "-frames:v", "1", "-update", "1", upright[-1]])
+        return _comparison(*upright, s, out_dir, True)
+
+
 def video_composite_stack(inp, s, out_dir):
     second = str(s.get("second_video") or "").strip() or inp
     if not os.path.isfile(second):
@@ -4378,6 +4501,7 @@ HANDLERS = {
     "audio.restore.dehum": ("audio", audio_restore_dehum),
     "audio.restore.denoise": ("audio", audio_restore_denoise),
     "audio.synthesize.tone": ("spec", audio_synthesize_tone),
+    "image.effects.before-after": ("image", image_effects_before_after),
     "image.effects.camera-move": ("image", image_effects_camera_move),
     "video.analyze.color-scopes": ("video", video_analyze_color_scopes),
     "video.analyze.detect-scenes": ("video", video_analyze_detect_scenes),
@@ -4400,6 +4524,7 @@ HANDLERS = {
     "video.color.apply-lut": ("video", video_color_apply_lut),
     "video.composite.overlay": ("video", video_composite_overlay),
     "video.composite.green-screen": ("video", video_composite_green_screen),
+    "video.composite.before-after": ("video", video_composite_before_after),
     "video.composite.stack": ("video", video_composite_stack),
     "video.composite.text-overlay": ("video", video_composite_text_overlay),
     "video.effects.camera-move": ("video", video_effects_camera_move),
