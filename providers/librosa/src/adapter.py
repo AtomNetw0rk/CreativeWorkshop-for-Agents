@@ -14,6 +14,7 @@ import numpy as np
 import soundfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))      # tools run isolated: name our own folder
+import melody_drums  # noqa: E402
 import mic_sync  # noqa: E402
 
 PROVIDER = "librosa"
@@ -40,10 +41,10 @@ def _listen(sound):
     return mix, sr
 
 
-def _load(inp, out_dir):
-    """The sound as mono at its own rate. Formats libsndfile can't open, such as M4A, AAC and WMA, go through ffmpeg first."""
+def _read(inp, out_dir):
+    """All channels at their own rate. Formats libsndfile can't open, such as M4A, AAC and WMA, go through ffmpeg first."""
     try:
-        return _listen(librosa.load(inp, sr=None, mono=False))
+        return librosa.load(inp, sr=None, mono=False)
     except soundfile.LibsndfileError:
         pass
     with tempfile.TemporaryDirectory(dir=out_dir) as work:
@@ -53,7 +54,12 @@ def _load(inp, out_dir):
                               capture_output=True, text=True, encoding="utf-8", errors="replace")
         if proc.returncode or not os.path.isfile(wav):
             raise ValueError(f"no sound could be read from this file: {proc.stderr.strip()[-300:]}")
-        return _listen(librosa.load(wav, sr=None, mono=False))
+        return librosa.load(wav, sr=None, mono=False)
+
+
+def _load(inp, out_dir):
+    """The sound as mono at its own rate."""
+    return _listen(_read(inp, out_dir))
 
 
 def analyze_beats(inp, s, out_dir):
@@ -186,11 +192,17 @@ def analyze_key(inp, s, out_dir):
                               "confidence": report["confidence"]}}}
 
 
+def separate_melody_drums(inp, s, out_dir):
+    y, sr = _read(inp, out_dir)
+    return melody_drums.write(np.atleast_2d(y), sr, float(s.get("strictness", 1)), str(s.get("format", "wav")), out_dir)
+
+
 HANDLERS = {
     "audio.analyze.beats": analyze_beats,
     "audio.analyze.tempo": analyze_tempo,
     "audio.analyze.pitch": analyze_pitch,
     "audio.analyze.key": analyze_key,
+    "audio.separate.melody-drums": separate_melody_drums,
 }
 VIDEO_HANDLERS = {"video.audio.sync": mic_sync.sync}
 
