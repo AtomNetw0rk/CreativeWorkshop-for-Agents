@@ -130,9 +130,14 @@ def overlap_for(tail, head, limit, override, warnings):
     if best is None:
         raise Refused("the two clips do not appear to continue the same motion",
                       "use consecutive clips from the same take, or set overlap if the cut is known")
-    speeds = motion(tail[-2:], weight) + motion(head[:2], weight)
-    margin = 1.0 if max(speeds) < MIN_MOTION else 0.15      # in a still shot only compression differs
+    still = max(motion(tail[-2:], weight) + motion(head[:2], weight)) < MIN_MOTION
+    margin = 1.0 if still else 0.15      # in a still shot only compression differs
     close = [count for count, score in plausible.items() if score <= plausible[best] * CLOSE + margin]
+    # Without motion at the join every count looks alike, and a short search may hold too few to show it.
+    if still and (len(close) > 1 or limit == 1
+                  or max(motion(tail[-limit - 1:], weight) + motion(head[:limit + 1], weight)) < MIN_MOTION):
+        raise Refused("nothing moves enough at the join to tell how many frames repeat",
+                      "set overlap to the known repeated frame count, or to 0 to keep both clips whole")
     if max(close) - min(close) > 2:
         raise Refused("several repeated frame counts match equally well", "set overlap to the known repeated frame count")
     chosen = min(close)

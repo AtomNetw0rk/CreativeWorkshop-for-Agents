@@ -114,14 +114,33 @@ class JoinContinuation(unittest.TestCase):
             self.join(path)
         static = [self.source[0]] * 12
         path = write(self.root / "static.mp4", static)
-        with self.assertRaisesRegex(Refused, "match equally well") as err:
+        with self.assertRaisesRegex(Refused, "nothing moves enough") as err:
             self.join(path, first=path)
         self.assertIn("set overlap", err.exception.fix)
         _, report = self.join(path, first=path, overlap=3, sound="none")
         self.assertEqual(report["frames_repeated"], 3)
-        warnings = []
-        self.assertEqual(continuation.overlap_for(static, static, 3, -1, warnings)[0], 1)
-        self.assertTrue(warnings)
+
+    def test_still_shots_need_an_explicit_overlap(self):
+        flat = write(self.root / "flat.mp4", [np.full((96, 160, 3), 120, np.uint8)] * 20)
+        textured = write(self.root / "textured.mp4", [self.source[0]] * 20)
+        for path in (flat, textured):
+            for limit in (1, 2, 3, 12):
+                with self.subTest(path=path, max_overlap=limit):
+                    with self.assertRaisesRegex(Refused, "nothing moves enough") as err:
+                        self.join(path, first=path, max_overlap=limit, sound="none")
+                    self.assertIn("set overlap", err.exception.fix)
+            for overlap in (0, 2):
+                with self.subTest(path=path, overlap=overlap):
+                    outputs, report = self.join(path, first=path, overlap=overlap, sound="none")
+                    self.assertEqual((report["frames_repeated"], report["frames_skipped"]), (overlap, 0))
+                    with closing(Clip(outputs["video"], 60, False).pictures((160, 96))) as pictures:
+                        self.assertEqual(len(list(pictures)), 40 - overlap)
+
+    def test_a_short_search_still_works_when_the_shot_moves(self):
+        for overlap in (1, 2):
+            second = write(self.root / "following.mp4", self.source[18 - overlap:])
+            _, report = self.join(second, max_overlap=overlap, sound="none")
+            self.assertEqual(report["frames_repeated"], overlap)
 
     def test_refuses_rate_shape_hdr_broken_short_and_vfr(self):
         frames = self.source[13:]
@@ -240,7 +259,7 @@ class JoinContinuation(unittest.TestCase):
     def test_still_shot_and_backwards_motion_are_refused(self):
         frames = self.quiet("still")
         first = write(self.root / "still.mp4", frames[:16])
-        with self.assertRaisesRegex(Refused, "match equally well"):
+        with self.assertRaisesRegex(Refused, "nothing moves enough"):
             self.join(write(self.root / "still-next.mp4", frames[12:]), first=first)
         backwards = write(self.root / "backwards.mp4", self.source[4:17][::-1])
         with self.assertRaisesRegex(Refused, "do not appear to continue"):

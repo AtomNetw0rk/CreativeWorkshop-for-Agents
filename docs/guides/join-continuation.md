@@ -20,8 +20,8 @@ seconds, about 18 output frames per second.
   `--max-overlap` to at most 60, or set `--overlap` to the known count for a
   still or ambiguous shot. Zero means the clips meet without shared frames.
 - A quiet shot works when something in it moves, such as a speaker in front of
-  a still camera. A shot where nothing moves is refused, because every count
-  fits equally well. When two or three neighboring counts fit equally well,
+  a still camera. A shot where nothing moves is refused whatever the search
+  length, because every count fits equally well. Set `--overlap` for it. When two or three neighboring counts fit equally well,
   the smallest is used and the report says so.
 - `--match-color` controls the strength and `--settle` controls the fade back
   to the continuation's original color, from 0 to 10 seconds. A settle time
