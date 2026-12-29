@@ -226,6 +226,15 @@ def join_continuation(path, settings, out_dir, following):
         raise ProviderError("input.unsuitable", str(exc), exc.fix) from exc
 
 
+def spinning_disc_image(path, settings, out_dir):
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import spinning_disc
+    try:
+        return spinning_disc.make(path, settings, out_dir)
+    except ValueError as exc:
+        raise ProviderError("input.unusable", str(exc), "check the video and the start and length settings")
+
+
 def brighten_faces(path, settings, out_dir):
     if os.path.dirname(__file__) not in sys.path:
         sys.path.insert(0, os.path.dirname(__file__))
@@ -247,6 +256,7 @@ HANDLERS = {"image.adjust.brighten-faces": ("image", brighten_faces),
             "image.composite.merge-exposures": ("image", merge_exposures),
             "image.composite.panorama": ("image", stitch_panorama),
             "video.analyze.global-motion": ("video", global_motion_report),
+            "video.convert.spinning-disc": ("video", spinning_disc_image),
             "video.analyze.track-faces": ("video", track_faces),
             "video.composite.replace-surface": ("video", replace_surface),
             "video.generate.blocking": ("plan", preview),
