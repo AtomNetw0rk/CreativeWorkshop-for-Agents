@@ -1,0 +1,169 @@
+"""Known geometry, glyph order, pixel protection and actual MP4 runs."""
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+import av
+import cv2
+import numpy as np
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent / "src"))
+import adapter
+import matting
+import title
+from behind import Camera, Shot, composite, preview
+
+FACE = HERE.parents[2] / "conformance" / "fixtures" / "video" / "face.mp4"
+
+
+class TextBehind(unittest.TestCase):
+    def test_motion(self):
+        rng = np.random.default_rng(42)
+        scene = rng.integers(0, 256, (200, 320, 3), dtype=np.uint8)
+        scene = cv2.GaussianBlur(scene, (3, 3), .8)
+        camera = Camera()
+        corners = np.float32([[[35, 65], [285, 65], [35, 135], [285, 135]]])
+        drift = []
+        for n in range(31):
+            matrix = cv2.getRotationMatrix2D((160, 100), n * .2, 1 + .003 * n)
+            matrix[:, 2] += [n * .8, n * .3]
+            frame = cv2.warpAffine(scene, matrix, (320, 200))
+            alpha = np.zeros((200, 320, 1), np.float32)
+            alpha[50:, 70 + n:135 + n] = 1
+            frame[alpha[:, :, 0] > 0] = 255
+            measured = camera.follow(frame, alpha, n / 30)
+            delta = cv2.transform(corners, matrix) - cv2.transform(corners, measured)
+            drift.append(float(np.linalg.norm(delta, axis=2).max()))
+        print(f"31 frames: max title drift {max(drift):.6f} px, last {drift[-1]:.6f} px")
+        self.assertLess(max(drift), 2)
+
+    def test_still(self):
+        for wall in (True, False):
+            camera = Camera()
+            bg = np.random.default_rng(7).integers(0, 255, (120, 200, 3), dtype=np.uint8)
+            if wall:
+                bg[:] = 70
+            for x in range(25, 100, 8):
+                frame = bg.copy()
+                alpha = np.zeros((120, 200, 1), np.float32)
+                alpha[30:, x:x + 50] = 1
+                frame[alpha[:, :, 0] > 0] = 200
+                np.testing.assert_array_equal(camera.follow(frame, alpha, x), np.eye(2, 3))
+            self.assertEqual(camera.low_detail, wall)
+
+    def test_lost_background(self):
+        camera = Camera()
+        alpha = np.zeros((100, 100, 1), np.float32)
+        frame = np.zeros((100, 100, 3), np.uint8)
+        camera.follow(frame, alpha, 0)
+        with self.assertRaisesRegex(ValueError, "1.250s.*follow_camera=false"):
+            camera.follow(frame + 100, alpha, 1.25)
+
+    def test_composite(self):
+        image = np.full((8, 8, 3), 123, np.uint8)
+        alpha = np.zeros((8, 8, 1), np.float32)
+        alpha[:, 3:5] = 1
+        alpha[:, 2] = .25
+        fg = np.zeros_like(image, dtype=np.float32)
+        coverage = np.zeros((8, 8), np.float32)
+        coverage[2:6] = .5
+        for softness in (0, 1, 4):
+            result = composite(image, fg, alpha, np.ones(3), coverage, softness)
+            np.testing.assert_array_equal(result[:, 3:5], image[:, 3:5])
+            np.testing.assert_array_equal(result[coverage == 0], image[coverage == 0])
+            np.testing.assert_array_equal(result[2:6, 0], 189)
+            if not softness:
+                np.testing.assert_array_equal(result[2:6, 2], round(.5 * 123 + .5 * .75 * 255))
+
+    def test_glyph_order(self):
+        faces = title.fonts()
+        for line, expected in [
+            ("TITLE", [55, 44, 55, 47, 40]),
+            ("سلام", [718, 1302, 1218]),
+            ("हिन्दी", [544, 88, 245, 73, 33]),
+            ("سلام World 2026", [58, 82, 85, 79, 71, 3, 21, 19, 21, 25, 592, 718, 1302, 1218]),
+        ]:
+            actual = [g.codepoint for _, buf in title.runs(line, faces) for g in buf.glyph_infos]
+            self.assertEqual(actual, expected)
+        mask, used = title.render("می‌خواهم\nTITLE", None, 12, "top-right", (320, 180))
+        self.assertGreater(mask.sum(), 0)
+        self.assertEqual(len(used), 2)
+
+    def test_invalid_text(self):
+        sample = FACE.parents[1] / "font" / "sample.ttf"
+        with self.assertRaisesRegex(ValueError, "I .*L .*E "):
+            title.render("TITLE", sample, 12, "center", (320, 180))
+        for text, reason in [("天空", "天.*空"), ("   ", "Empty"), ("LONG TITLE", "Largest size")]:
+            with self.assertRaisesRegex(ValueError, reason):
+                title.render(text, None, 80, "center", (180, 180))
+
+    def test_cut_and_flash(self):
+        a = np.zeros((64, 64, 3), np.uint8)
+        a[:, :32] = 150
+        shot = Shot()
+        for i, frame in enumerate([a, a + 80, a, np.roll(a, 25, axis=1)]):
+            shot.check(preview(frame), i)
+        shot.finish()
+        shot.check(preview(np.full_like(a, 255)), 3.2)
+        shot.check(preview(np.roll(a, 25, axis=1)), 3.4)
+        self.assertTrue(shot.flash)
+        shot.check(preview(np.full_like(a, [255, 0, 0])), 4)
+        with self.assertRaisesRegex(ValueError, "Cut at 4.000s"):
+            shot.finish()
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.folder = Path(tmp.name).resolve()
+
+    def run_title(self, path, **settings):
+        return adapter.behind_subject(str(path), settings, str(self.folder))
+
+    def test_face(self):
+        outputs = self.run_title(FACE)
+        report = json.loads(Path(outputs["report"]["path"]).read_text(encoding="utf-8"))
+        self.assertEqual(report["camera"], "still")
+        self.assertGreater(report["max_hidden"], 0)
+        self.assertEqual(report["end"], 3)
+        self.assertFalse(outputs["video"]["props"]["has_audio"])
+
+    def test_audio_timing_repeatability(self):
+        path = self.folder / "سفر کوتاه.mp4"
+        subprocess.run([matting.ffmpeg(), "-v", "error", "-i", str(FACE), "-f", "lavfi", "-i",
+                        "sine=440:d=0.4", "-vf", "crop=240:270:0:0", "-t", "0.4", str(path)], check=True)
+        files = []
+        for _ in range(2):
+            out = self.run_title(path, follow_camera=False, start=.05, end=.3)
+            files.append(Path(out["video"]["path"]).read_bytes())
+            with av.open(out["video"]["path"]) as clip:
+                self.assertEqual(len(clip.streams.audio), 1)
+                self.assertEqual(clip.streams.video[0].frames, 6)
+                self.assertAlmostEqual(clip.duration / av.time_base, .4, places=2)
+        self.assertEqual(*files)
+
+    def test_no_person_and_times(self):
+        path = self.folder / "wall.mp4"
+        subprocess.run([matting.ffmpeg(), "-v", "error", "-f", "lavfi", "-i",
+                        "color=gray:s=160x96:r=10:d=0.3", str(path)], check=True)
+        for settings, reason in [({}, "No person"), (dict(start=1), "Start earlier"),
+                                 (dict(start=.2, end=.1), "Invalid times")]:
+            with self.assertRaisesRegex(adapter.ProviderError, reason):
+                self.run_title(path, **settings)
+        path.write_bytes(path.read_bytes()[:50])
+        with self.assertRaises(adapter.ProviderError):
+            self.run_title(path)
+
+    def test_long_video(self):
+        path = self.folder / "long.mp4"
+        subprocess.run([matting.ffmpeg(), "-v", "error", "-f", "lavfi", "-i",
+                        "color=gray:s=160x96:r=1/10:d=310", str(path)], check=True)
+        with self.assertRaisesRegex(adapter.ProviderError, "five minutes"):
+            self.run_title(path)
+
+
+if __name__ == "__main__":
+    unittest.main()

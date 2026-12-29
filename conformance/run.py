@@ -65,6 +65,7 @@ CAPABILITY_FIXTURES = {
     "video.effects.blur-faces": os.path.join(ROOT, "conformance", "fixtures", "video", "face.mp4"),
     "video.effects.hide-areas": os.path.join(ROOT, "conformance", "fixtures", "video", "face.mp4"),
     "video.segment.remove-background": os.path.join(ROOT, "conformance", "fixtures", "video", "face.mp4"),
+    "video.effects.text-behind-subject": os.path.join(ROOT, "conformance", "fixtures", "video", "face.mp4"),
     "video.transform.reframe-smart": os.path.join(ROOT, "conformance", "fixtures", "video", "face.mp4"),
     "image.analyze.text": os.path.join(ROOT, "conformance", "fixtures", "image", "text-sample.png"),
     "image.animated.optimize": os.path.join(ROOT, "conformance", "fixtures", "image", "anim.gif"),
@@ -106,6 +107,8 @@ for block in registry.blocks():
         try:
             fixture = CAPABILITY_FIXTURES.get(block["id"], FIXTURES[in_type])
             extra = {name: FIXTURES[p["type"]] for name, p in block["inputs"].items() if not p.get("primary")}
+            if block["id"] == "video.effects.text-behind-subject":
+                extra.pop("font")  # Exercise the default fonts. The tiny sample font lacks letters in TITLE.
             extra.update(EXTRA_FIXTURES.get(block["id"], {}))
             result = pipeline.run(block["id"], [fixture], extra)[0]
             assert list(result["outputs"]) == list(block["outputs"]) or impl["kind"] == "recipe", "outputs differ from the contract"
