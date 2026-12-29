@@ -26,7 +26,7 @@ def footage(path, rate="24000/1001", seconds="4"):
 class BundleTests(unittest.TestCase):
     def test_mixed_rate_media_requires_a_chosen_rate(self):
         with tempfile.TemporaryDirectory() as root:
-            root = Path(root)
+            root = Path(root).resolve()      # Windows may hand out a shortened folder name
             a, b = root / "Wide angle.mov", root / "نمای نزدیک.mov"
             footage(a, "24", "2")
             footage(b, "30", "2")
@@ -52,7 +52,7 @@ class BundleTests(unittest.TestCase):
 
     def test_twenty_local_media_cases_in_both_editors(self):
         with tempfile.TemporaryDirectory() as root:
-            root = Path(root)
+            root = Path(root).resolve()      # Windows may hand out a shortened folder name
             output = root / "output"
             output.mkdir()
             cut_list = root / "edit.json"
@@ -98,7 +98,7 @@ class BundleTests(unittest.TestCase):
 
     def test_protocol_byte_stability_mac_zip_and_both_editors(self):
         with tempfile.TemporaryDirectory() as root:
-            root = Path(root)
+            root = Path(root).resolve()      # Windows may hand out a shortened folder name
             video = root / "گفت‌وگو.mov"
             footage(video)
             recorder = root / "Room mic.wav"
@@ -157,7 +157,7 @@ class BundleTests(unittest.TestCase):
 
     def test_missing_or_relative_link_and_malicious_zip(self):
         with tempfile.TemporaryDirectory() as root:
-            root = Path(root)
+            root = Path(root).resolve()      # Windows may hand out a shortened folder name
             source = root / "cut.json"
             settings = {"for": "resolve", "media": "link", "frame_rate": "auto", "timecode_start": "00:00:00:00"}
             for path, expected in (("clip.mov", "absolute path"), (str(root / "missing.mov"), "does not exist")):
