@@ -24,9 +24,10 @@ bindings:
   - audio.analyze.tempo@1
   - audio.analyze.pitch@1
   - audio.analyze.key@1
+  - audio.separate.melody-drums@1
   - video.audio.sync@1
 
-version: 0.2.0
+version: 0.3.0
 status: experimental
 license: Apache-2.0
 maintainers: []

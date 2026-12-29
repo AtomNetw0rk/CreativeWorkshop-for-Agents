@@ -8,6 +8,16 @@ upstream:
   version: "1.0.0"
   license: GPL-3.0-only
   forms: [library]
+  also:
+    - repo: https://github.com/notofonts/latin-greek-cyrillic
+      version: Noto Sans 2.015, title font
+      license: OFL-1.1
+    - repo: https://github.com/notofonts/devanagari
+      version: Noto Sans Devanagari 2.007, title font
+      license: OFL-1.1
+    - repo: https://github.com/rastikerdar/vazirmatn
+      version: "33.003, title font"
+      license: OFL-1.1
 integration: library
 
 runtime:

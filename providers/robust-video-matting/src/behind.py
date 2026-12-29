@@ -91,6 +91,7 @@ class Camera:
     def __init__(self):
         self.key = self.near = None
         self.previous = np.eye(3)
+        self.scale = 1.
         self.error = 0.
         self.share = None
         self.moving = False
@@ -153,7 +154,9 @@ class Camera:
         pose[:2, 2] /= self.scale
         return pose[:2]
 
-    def follow(self, frame, alpha, time):
+    def follow(self, frame, alpha, time, flash=False):
+        if flash:        # a flash hides the scenery, so the title stays where it was
+            return self._pose()
         view = gray, picture, clear = self._view(frame, alpha)
         saved = lambda: dict(gray=gray, picture=picture, clear=clear, pose=self.previous)
         if self.key is None:

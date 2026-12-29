@@ -134,9 +134,9 @@ def encode(clip, target, settings, ink, color):
         for rgb, pts, duration, time, active, foreground, alpha, flash in checked_frames(clip, masks, start, end):
             if active:
                 most = max(most, float((alpha > .5).mean()))
-                pose = camera.previous[:2].copy()
-                if settings["follow_camera"] and not flash:
-                    pose = camera.follow(rgb, alpha, time).copy()
+                pose = np.eye(3)[:2]
+                if settings["follow_camera"]:
+                    pose = camera.follow(rgb, alpha, time, flash).copy()
                 progress = min(1., (time - start + duration * float(src.time_base)) / .4)
                 if settings["enter"] == "rise":
                     pose[1, 2] += clip.size[1] * .1 * (1 - progress) ** 2

@@ -630,5 +630,82 @@ class ColorMatchTests(AdapterTestCase):
         self.assertEqual(Image.open(self.match(tagged, self.evening)["path"]).info["icc_profile"], icc)
 
 
+class DeblurTests(AdapterTestCase):
+    """A sharp scene that is blurred by a known lens or motion, and has to come back."""
+
+    @classmethod
+    def setUpClass(cls):
+        import numpy as np
+        sys.path.insert(0, os.path.dirname(ADAPTER))
+        import deblur
+        cls.np, cls.module, cls.spot = np, deblur, staticmethod(deblur._spot)
+        random = np.random.default_rng(6)
+        cls.scene = np.full((110, 150, 3), 0.5)
+        for _ in range(70):
+            y, x, h, w = random.integers(0, 100), random.integers(0, 140), random.integers(4, 30), random.integers(4, 30)
+            cls.scene[y:y + h, x:x + w] = random.uniform(0.1, 0.9, 3)
+
+    def blurred(self, kind, size, angle=0, noise=0.0):
+        """Blurred as light is, and saved as a photo."""
+        from scipy import ndimage
+        np, light = self.np, self.scene ** 2.2
+        spread = np.dstack([ndimage.convolve(light[..., c], self.spot(kind, size, angle), mode="reflect") for c in range(3)]) ** (1 / 2.2)
+        spread += np.random.default_rng(2).normal(0, noise, spread.shape) if noise else 0
+        path = os.path.join(self.tmp, f"{kind}{size}{angle}.png")
+        Image.fromarray(np.rint(np.clip(spread, 0, 1) * 255).astype(np.uint8)).save(path)
+        return path
+
+    def off(self, path):
+        return float(self.np.sqrt(self.np.mean((self.np.asarray(Image.open(path).convert("RGB")) / 255 - self.scene) ** 2)))
+
+    def restored(self, path, **settings):
+        reply = self.invoke("image.restore.deblur@1", settings, path)
+        return reply["result"]["outputs"]["image"]["path"] if "result" in reply else reply["error"]["message"]
+
+    def direct(self, path, **settings):
+        """Without starting the tool for every case."""
+        result = self.module.sharpen(self.np.asarray(Image.open(path).convert("RGB")) / 255, settings)
+        out = os.path.join(self.tmp, "direct%d.png" % len(os.listdir(self.tmp)))
+        Image.fromarray(self.np.rint(result * 255).astype("uint8")).save(out)
+        return out
+
+    def test_focus_and_motion_come_back(self):
+        for kind, size, angle in (("focus", 2.5, 0), ("focus", 4, 0), ("motion", 9, 0), ("motion", 9, 35), ("motion", 8, 90)):
+            with self.subTest(kind=kind, size=size, angle=angle):
+                path = self.blurred(kind, size, angle)
+                self.assertLess(self.off(self.direct(path, kind=kind, size=size, angle=angle)), self.off(path) * 0.7)
+        made = self.restored(path, kind=kind, size=size, angle=angle)
+        self.assertLess(self.off(made), self.off(path) * 0.7)
+        self.assertEqual(Image.open(made).size, (150, 110))
+
+    def test_the_direction_matters(self):
+        path = self.blurred("motion", 9, 35)
+        right, wrong = (self.off(self.direct(path, kind="motion", size=9, angle=angle)) for angle in (35, -35))
+        self.assertLess(right, wrong * 0.75)
+
+    def test_grain_is_not_blown_up(self):
+        path = self.blurred("focus", 2.5, noise=0.012)
+        rough, calm = (self.direct(path, size=2.5, grain=grain) for grain in (0, 1.5))
+        self.assertLess(self.off(calm), self.off(rough))
+        self.assertLess(self.off(calm), self.off(path))
+        flat = os.path.join(self.tmp, "flat.png")
+        Image.new("RGB", (60, 50), (120, 80, 200)).save(flat)
+        colours = Image.open(self.restored(flat)).convert("RGB").getextrema()
+        self.assertTrue(all(high - low <= 2 and abs(low - value) <= 1 for (low, high), value in zip(colours, (120, 80, 200))), colours)
+
+    def test_edges_transparency_and_sizes_that_do_not_fit(self):
+        path = self.blurred("focus", 4)
+        made = self.np.asarray(Image.open(self.restored(path, size=4)).convert("RGB")) / 255
+        rim = self.np.s_[:6]
+        before = self.np.asarray(Image.open(path)) / 255
+        self.assertLess(self.np.abs(made[rim] - self.scene[rim]).mean(), self.np.abs(before[rim] - self.scene[rim]).mean() * 1.05)
+        clear = Image.open(path).convert("RGBA")
+        clear.putalpha(Image.linear_gradient("L").resize(clear.size))
+        clear.save(path)
+        out = Image.open(self.restored(path, size=2))
+        self.assertEqual(out.getchannel("A").tobytes(), clear.getchannel("A").tobytes())
+        self.assertIn("too large for a picture of 150 x 110", self.restored(path, size=50))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -63,6 +63,22 @@ class TextBehind(unittest.TestCase):
                 self.assertLess(drift, 1)
             self.assertEqual(camera.moving, pan > 0)
 
+    def test_flash_after_a_pan_above_the_tracking_size(self):
+        rng = np.random.default_rng(11)
+        scene = cv2.GaussianBlur(rng.integers(0, 256, (1080, 2000, 3), dtype=np.uint8), (0, 0), 3)
+        scene = np.clip((scene.astype(np.float32) - 128) * 6 + 128, 0, 255).astype(np.uint8)
+        alpha = np.zeros((1080, 1920, 1), np.float32)
+        alpha[400:, 800:1100] = 1
+        camera = Camera()
+        for n, pan in enumerate((0, 20, 40)):
+            pose = camera.follow(scene[:, 60 - pan:1980 - pan], alpha, n / 24)
+        self.assertLess(camera.scale, 1)
+        np.testing.assert_allclose(pose[:, 2], [40, 0], atol=.5)
+        held = camera.follow(np.full((1080, 1920, 3), 255, np.uint8), alpha, 3 / 24, flash=True)
+        np.testing.assert_array_equal(held, pose)
+        after = camera.follow(scene[:, 10:1930], alpha, 4 / 24)
+        np.testing.assert_allclose(after[:, 2], [50, 0], atol=.5)
+
     def test_still(self):
         for wall in (True, False):
             camera = Camera()
