@@ -10,8 +10,8 @@ import tempfile
 from multicam_clock import SYNC_TARGET, ClipClock, fit_camera, measure_clip
 from multicam_edit import Coverage, edit_mode, frame_rate, merge_ranges, plan_cuts, select_sound
 from multicam_media import (
-    FFMPEG, SOUND, VIDEO_SUFFIXES, canvas, extract_archive, inspect, json_object,
-    matching_sound, refuse, render_picture, render_sound, run,
+    CUT_LIST_LIMIT, FFMPEG, SOUND, VIDEO_SUFFIXES, canvas, check_cut_count, extract_archive, inspect,
+    json_object, json_text, matching_sound, refuse, render_picture, render_sound, run,
 )
 from multicam_speakers import measure_speakers, separate, speaker_error, speaker_proposals
 from mic_sync import Stop
@@ -131,7 +131,7 @@ def invoke(inputs, settings, output_dir):
         files = extract_archive(inputs["cameras"]["path"], work)
         angles, speakers = read_manifest(files)
         order = [angle["id"] for angle in angles]
-        edit = json_object(inputs["edit"]["path"]) if "edit" in inputs else None
+        edit = json_object(inputs["edit"]["path"], CUT_LIST_LIMIT) if "edit" in inputs else None
         mode = edit_mode(settings["switch"], settings["layout"], edit, bool(speakers))
         groups = defaultdict(list)
         for angle in angles:
@@ -184,13 +184,14 @@ def invoke(inputs, settings, output_dir):
         elif settings["switch"] == "auto" and mode == "fixed-times" and edit is None:
             warnings.append("Auto cycled angles because no speaker map was supplied.")
         count, cuts = plan_cuts(mode, order, pictures, bounds, fps, settings["minimum_shot"], edit, proposals)
+        check_cut_count(cuts, groups)
         end = first + Fraction(count, 1) / fps
         video_only, pcm = work / "picture.mp4", work / "sound.f32"
         width, height, largest_error = render_picture(
             video_only, groups, cuts, first, count, fps, canvas(first_media), first_media.color)
         sound_sources = [external] if sound == "external" else groups[sound]
-        split_channels = assigned_channels(speakers, sound)
-        render_sound(pcm, sound_sources, first, end, split_channels)
+        microphones = assigned_channels(speakers, sound)
+        render_sound(pcm, sound_sources, first, end, microphones)
         rendered = work / "video.mp4"
         run([FFMPEG, "-v", "error", "-nostdin", "-y", "-i", str(video_only), "-f", "f32le",
              "-ar", str(SOUND), "-ac", "2", "-i", str(pcm), "-map", "0:v:0", "-map", "1:a:0",
@@ -204,9 +205,9 @@ def invoke(inputs, settings, output_dir):
                   "trimmed_sound_seconds": [float(first - sounds[sound][0][0]),
                                             float(sounds[sound][-1][1] - end)],
                   "frame_rounding_trim_seconds": float(last - end), "cuts": cuts, "warnings": warnings,
-                  "speaker_separation": separation, "main_sound_channels_mixed_to_both_ears": split_channels}
+                  "speaker_separation": separation, "main_sound_channels_mixed_to_both_ears": bool(microphones)}
         report_file = work / "cut-list.json"
-        report_file.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+        report_file.write_text(json_text(report), encoding="utf-8")
         video_path, cut_path = destination / "video.mp4", destination / "cut-list.json"
         rendered.replace(video_path)
         report_file.replace(cut_path)
@@ -217,6 +218,7 @@ def invoke(inputs, settings, output_dir):
 
 
 def assigned_channels(speakers, main_sound):
+    """The main recording's speaker microphones, or none unless there are at least two."""
     channels = set()
     for speaker in speakers:
         source = speaker.get("source") if isinstance(speaker, dict) else None
@@ -225,4 +227,4 @@ def assigned_channels(speakers, main_sound):
         if ((source.get("type") == "external" and main_sound == "external")
                 or (source.get("type") == "angle" and source.get("angle") == main_sound)):
             channels.add(source["channel"])
-    return len(channels) > 1
+    return channels if len(channels) > 1 else set()

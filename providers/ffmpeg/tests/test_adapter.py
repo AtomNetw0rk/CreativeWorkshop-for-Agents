@@ -896,6 +896,27 @@ class FFmpegAdapterTests(unittest.TestCase):
                                                     "-af", f"pan=mono|c0=c{count-1}", "-f", "u8", "-"])
                     self.assertGreater(max(rear) - min(rear), 30)
 
+    def test_split_flac_parts_start_at_zero_and_know_their_length(self):
+        tone = os.path.join(self.tmp, "to-split.wav")
+        subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", "sine=r=44100:d=14", "-c:a", "pcm_s24le", tone], check=True)
+        for seconds, lengths in ((4, [4, 4, 4, 2]), (0.25, [0.25] * 56)):
+            with self.subTest(seconds=seconds):
+                res = self.invoke("audio.edit.split@1", "audio", tone, {"format": "flac", "segment_seconds": seconds})
+                parts = tempfile.mkdtemp(dir=self.tmp)
+                with zipfile.ZipFile(res["result"]["outputs"]["archive"]["path"]) as zf:
+                    zf.extractall(parts)
+                names = sorted(name for name in os.listdir(parts) if not name.endswith(".json"))
+                self.assertEqual(names, [f"part_{n:04d}.flac" for n in range(len(lengths))])
+                total = 0
+                for name, length in zip(names, lengths):
+                    facts = subprocess.run([FFMPEG, "-i", os.path.join(parts, name)], capture_output=True, text=True).stderr
+                    minutes, secs = re.search(r"Duration: 00:(\d+):([\d.]+), start: 0\.0+,", facts).groups()
+                    self.assertAlmostEqual(int(minutes) * 60 + float(secs), length, delta=0.1)
+                    self.assertIn("(24 bit)", facts)
+                    total += len(subprocess.check_output([FFMPEG, "-v", "error", "-i", os.path.join(parts, name),
+                                                          "-f", "s16le", "-"])) // 2
+                self.assertEqual(total, 14 * 44100)
+
     def test_split_low_rate_audio_to_ogg(self):
         speech = os.path.join(self.tmp, "speech.wav")
         subprocess.run([FFMPEG, "-y", "-f", "lavfi", "-i", "sine=r=22050:d=2", speech], check=True, capture_output=True)
@@ -2076,6 +2097,31 @@ class FFmpegAdapterTests(unittest.TestCase):
         res = self.invoke("audio.edit.remove-silence@1", "audio", self.audio, {"min_duration": 1})
         self.assertAlmostEqual(res["result"]["outputs"]["audio"]["props"]["duration"], 2, delta=0.02)
 
+    def test_waveform_uses_the_colour_asked_for(self):
+        def drawn(color):
+            out = self.invoke("audio.analyze.waveform@1", "audio", self.audio, {"color": color} if color else {})
+            path = out["result"]["outputs"]["image"]["path"]
+            pixels = subprocess.check_output([FFMPEG, "-v", "error", "-i", path, "-f", "rawvideo", "-pix_fmt", "rgba", "-"])
+            solid = [pixels[i:i + 3] for i in range(0, len(pixels), 4) if pixels[i + 3] == 255]
+            return max(set(solid), key=solid.count).hex()
+        for color, rgb in (("#ff0000", "ff0000"), ("#f00", "ff0000"), ("0a8", "00aa88"), (None, "7c5cff")):
+            with self.subTest(color=color):
+                self.assertEqual(drawn(color), rgb)
+        for color in ("red", "#ff00", ""):
+            with self.subTest(color=color):
+                error = self.invoke("audio.analyze.waveform@1", "audio", self.audio, {"color": color})["error"]
+                self.assertIn("color must be a hex colour", error["message"])
+
+    def test_text_overlay_knows_short_hex_colours(self):
+        def pictures(color, box):
+            out = self.invoke("video.composite.text-overlay@1", "video", self.video,
+                              {"text": "Hi", "color": color, "box_color": box})
+            self.assertIn("result", out, out)
+            return subprocess.check_output([FFMPEG, "-v", "error", "-i", out["result"]["outputs"]["video"]["path"],
+                                            "-map", "0:v", "-frames:v", "3", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"])
+        self.assertEqual(pictures("#f0a", "#0c4@0.5"), pictures("#ff00aa", "#00cc44@0.5"))
+        self.assertNotEqual(pictures("#f0a", ""), pictures("white", ""))
+
     def test_scopes_luma_keeps_horizontal_position_and_channel_levels(self):
         import color_scopes as scopes
         pixels = bytes([0, 0, 0, 255, 255, 255, 255, 0, 0] * 2)
@@ -2641,6 +2687,18 @@ class FFmpegAdapterTests(unittest.TestCase):
         audio = self.invoke("audio.synthesize.tone@1", "spec", spec)["result"]["outputs"]["audio"]
         self.assertAlmostEqual(audio["props"]["duration"], 0.5, delta=0.05)
 
+    def test_limit_keeps_the_sound_in_time(self):
+        beep = os.path.join(self.tmp, "peak.wav")
+        subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i",
+                        "sine=500:r=48000:d=0.5,volume=8,adelay=500,apad=whole_dur=1.5", "-c:a", "pcm_s16le", beep], check=True)
+        out = self.invoke("audio.master.limit@1", "audio", beep, {"ceiling_db": -6})["result"]["outputs"]["audio"]["path"]
+        with wave.open(out) as f:
+            self.assertEqual(f.getnframes(), 72000)
+            sound = array.array("h", f.readframes(f.getnframes()))
+        start = next(i for i, value in enumerate(sound) if abs(value) > 1600)
+        self.assertAlmostEqual(start / 48000, 0.5, delta=0.001)
+        self.assertLessEqual(max(map(abs, sound)), 16500)  # -6 dB
+
     def test_times_past_the_end_are_rejected(self):
         for cap, port, path, settings in (
                 ("audio.edit.trim@1", "audio", self.audio, {"start": 5, "end": 0}),
@@ -2847,6 +2905,17 @@ class FFmpegAdapterTests(unittest.TestCase):
             self.assertIn("result", res, cap)
             props = res["result"]["outputs"]["video"]["props"]
             self.assertEqual((props["width"], props["height"]), (160, 120), cap)
+
+    def test_deshake_takes_every_search_radius_of_its_contract(self):
+        from unittest.mock import patch
+
+        for rx, ry, used in ((0, 64, "rx=0:ry=64"), (1, 16, "rx=16:ry=16"), (24, 5, "rx=32:ry=16"), (63, 48, "rx=64:ry=48")):
+            with self.subTest(rx=rx, ry=ry):
+                reply = self.invoke("video.stabilize.deshake@1", "video", self.video, {"rx": rx, "ry": ry})
+                self.assertIn("result", reply, reply)
+                with patch.object(adapter, "_run", side_effect=InterruptedError) as run, self.assertRaises(InterruptedError):
+                    adapter.video_stabilize_deshake(self.video, {"rx": rx, "ry": ry}, self.tmp)
+                self.assertIn(f"deshake={used}", run.call_args[0][0])
 
     def test_cut_out_past_the_end_is_an_error(self):
         res = self.invoke("video.timeline.cut-out@1", "video", self.video, {"start": 5, "end": 6})

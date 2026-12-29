@@ -12,7 +12,7 @@ from test_multicam_render import FFMPEG, SETTINGS, make_camera
 from test_multicam_clock import RATE, source
 import numpy as np
 
-from multicam import invoke
+from multicam import assigned_channels, invoke
 from multicam_media import inspect, render_sound
 from multicam_speakers import separate, speaker_error, speaker_proposals
 
@@ -89,13 +89,37 @@ class SpeakerTests(unittest.TestCase):
             subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "f32le", "-ar", str(RATE), "-ac", "2",
                             "-i", str(raw), "-c:a", "pcm_f32le", str(wave)], check=True, capture_output=True)
             media = inspect("recorder", wave, 2, picture=False)
-            render_sound(pcm, [media], Fraction(0), Fraction(1), split_channels=True)
+            render_sound(pcm, [media], Fraction(0), Fraction(1), {1, 2})
             output = np.fromfile(pcm, "<f4").reshape(-1, 2)
             self.assertEqual(output.shape, (48_000, 2))
             np.testing.assert_array_equal(output[:, 0], output[:, 1])
             for half in np.array_split(output[:, 0], 2):
                 self.assertGreater(float(np.max(np.abs(half))), 0.45)
                 self.assertLess(float(np.max(np.abs(half))), 1)
+
+    def test_only_the_assigned_microphones_are_mixed(self):
+        speakers = [{"id": name, "angle": name, "source": {"type": "external", "channel": channel}}
+                    for name, channel in (("host", 1), ("guest", 3))]
+        self.assertEqual(assigned_channels(speakers, "external"), {1, 3})
+        self.assertEqual(assigned_channels(speakers, "camera"), set())
+        self.assertEqual(assigned_channels(speakers[:1], "external"), set())
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            seconds = np.arange(48_000) / 48_000
+            # Host, an unassigned room microphone, guest: each has its own pitch.
+            tones = np.column_stack([0.2 * np.sin(2 * np.pi * pitch * seconds) for pitch in (400, 1000, 1700)])
+            raw, wave, pcm = (root / filename for filename in ("in.f32", "in.wav", "out.f32"))
+            tones.astype("<f4").tofile(raw)
+            subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "f32le", "-ar", "48000", "-ac", "3",
+                            "-i", str(raw), "-c:a", "pcm_f32le", str(wave)], check=True, capture_output=True)
+            media = inspect("recorder", wave, 2, picture=False)
+            self.assertEqual(media.channels, 3)
+            render_sound(pcm, [media], Fraction(0), Fraction(1), assigned_channels(speakers, "external"))
+            output = np.fromfile(pcm, "<f4").reshape(-1, 2)
+            for ear in output.T:
+                level = np.abs(np.fft.rfft(ear)) / 24_000        # one bin per hertz
+                self.assertGreater(min(level[400], level[1700]), 0.08)
+                self.assertLess(level[1000], 0.001)
 
     def test_reaction_returns_to_the_speaker_and_zero_disables_it(self):
         winners = np.repeat([0, 1, 0], 120)

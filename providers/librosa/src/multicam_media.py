@@ -23,6 +23,7 @@ FFMPEG = mic_sync.FFMPEG
 SOUND = mic_sync.SOUND
 VIDEO_SUFFIXES = {".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v"}
 METADATA_LIMIT = 1_000_000
+CUT_LIST_LIMIT = 8 * 1024 ** 2     # what is written must also be accepted again as the edit input
 MEMBER_LIMIT = 128
 DISK_RESERVE = 1024 ** 3
 
@@ -31,18 +32,34 @@ def refuse(code, message, fix):
     raise mic_sync.Stop(f"multicam.{code}", message, fix)
 
 
-def json_object(path):
+def json_object(path, limit=METADATA_LIMIT):
+    size = f"{limit / 1e6:.0f} MB"
     try:
         with open(path, "rb") as source:
-            data = source.read(METADATA_LIMIT + 1)
-        if len(data) > METADATA_LIMIT:
-            raise ValueError("JSON exceeds 1 MB")
+            data = source.read(limit + 1)
+        if len(data) > limit:
+            raise ValueError(f"JSON exceeds {size}")
         document = json.loads(data)
         if not isinstance(document, dict):
             raise ValueError("the top-level value must be an object")
         return document
     except (ValueError, OSError) as exc:
-        refuse("json", f"{Path(path).name}: {exc}", "Provide a valid JSON object under 1 MB.")
+        refuse("json", f"{Path(path).name}: {exc}", f"Provide a valid JSON object under {size}.")
+
+
+def json_text(document):
+    return json.dumps(document, indent=2) + "\n"
+
+
+def check_cut_count(cuts, groups):
+    """Refuse before rendering when the finished cut list would be too long to replay."""
+    longest = max((media.name for sources in groups.values() for media in sources), key=lambda name: len(json.dumps(name)))
+    filled = [dict(cut, sources=[{"angle": angle, "file": longest, "frame": 10 ** 6, "time_seconds": 3599.0123456789012}
+                                 for angle in (cut["angle"] if isinstance(cut["angle"], list) else [cut["angle"]])])
+              for cut in cuts]
+    if len(json_text({"cuts": filled})) > CUT_LIST_LIMIT - METADATA_LIMIT:     # the rest of the report is small
+        refuse("cuts", f"{len(cuts)} cuts make the cut list too long to replay",
+               "Use a longer minimum shot, fewer supplied cuts, or shorter takes.")
 
 
 def hidden(name):
@@ -322,7 +339,8 @@ def join_panels(panels, width, height):
                     for left, right, stride in planes)
 
 
-def render_sound(path, sources, start, end, split_channels=False):
+def render_sound(path, sources, start, end, microphones=()):
+    """Channels in `microphones`, counted from one, are mixed into both ears. Others are left out."""
     remaining = round((end - start) * SOUND)
     total = remaining
     with open(path, "wb") as out:
@@ -337,8 +355,9 @@ def render_sound(path, sources, start, end, split_channels=False):
             speed = media.clock.speed if media.clock else 1.0
             offset = media.clock.offset if media.clock else 0.0
             layout = mic_sync._stereo(media.streams)
-            if split_channels and media.channels > 1:
-                summed = "+".join(f"c{i}" for i in range(media.channels))
+            present = [channel for channel in sorted(microphones) if 1 <= channel <= media.channels]
+            if present and media.channels > 1:
+                summed = "+".join(f"c{channel - 1}" for channel in present)
                 layout = f"pan=stereo|c0<{summed}|c1<{summed},volume=0.9,alimiter=limit=0.9:level=0:latency=1"
             sound = mic_sync._placed(media.path, offset - float(at), 1 / speed,
                                      (take + 2) / SOUND, layout)

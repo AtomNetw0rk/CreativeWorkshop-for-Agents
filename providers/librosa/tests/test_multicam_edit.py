@@ -1,10 +1,13 @@
 from fractions import Fraction as F
 from pathlib import Path
 import sys
+import tempfile
+from types import SimpleNamespace
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from mic_sync import Stop
+from multicam_media import CUT_LIST_LIMIT, check_cut_count, json_object, json_text
 from multicam_edit import Coverage, edit_mode, frame_rate, output_range, plan_cuts, select_sound
 
 
@@ -27,6 +30,33 @@ class MulticamEditTests(unittest.TestCase):
         self.assertEqual(mode, "list")
         self.assertEqual(plan_cuts(mode, self.angles, self.pictures, self.bounds, fps, 3, edit),
                          (count, original))
+
+    def test_the_longest_accepted_cut_list_can_be_replayed(self):
+        """An hour at half a second per shot is 7,200 cuts and about 1.7 MB."""
+        fps, bounds = F(30), (F(0), F(3600))
+        pictures = [Coverage(name, *bounds) for name in ("a.mp4", "b.mp4")]
+        angles = [picture.angle for picture in pictures]
+        groups = {name: [SimpleNamespace(name=name)] for name in angles}
+        count, cuts = plan_cuts("fixed-times", angles, pictures, bounds, fps, 0.5)
+        self.assertEqual((count, len(cuts)), (108_000, 7200))
+        check_cut_count(cuts, groups)
+        for cut in cuts:
+            cut["sources"] = [{"angle": cut["angle"], "file": cut["angle"], "frame": cut["frame"],
+                               "time_seconds": cut["frame"] / 30}]
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary, "cut-list.json")
+            path.write_text(json_text({"version": 1, "timebase": "microseconds", "fps": "30", "cuts": cuts}),
+                            encoding="utf-8")
+            self.assertGreater(path.stat().st_size, 1_500_000)
+            edit = json_object(path, CUT_LIST_LIMIT)
+            _, again = plan_cuts("list", angles, pictures, bounds, fps, 0.5, edit)
+            self.assertEqual([(cut["frame"], cut["angle"]) for cut in again],
+                             [(cut["frame"], cut["angle"]) for cut in cuts])
+            path.write_bytes(b" " * (CUT_LIST_LIMIT + 1))
+            with self.assertRaisesRegex(Stop, "exceeds 8 MB"):
+                json_object(path, CUT_LIST_LIMIT)
+        with self.assertRaisesRegex(Stop, "too long to replay"):
+            check_cut_count(cuts * 6, groups)
 
     def test_explicit_short_cuts_bypass_minimum_and_report_missing_angle(self):
         pictures = [Coverage("a", F(0), F(9)), Coverage("b", F(0), F(2))]

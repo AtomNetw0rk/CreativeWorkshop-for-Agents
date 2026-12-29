@@ -49,8 +49,9 @@ angle order. For a stereo sound recorder, assign the two channels as shown below
 Supply the recorder file with `--audio recorder.m4a`. A speaker source can also
 be `{"type": "file", "path": "mics/guest.wav"}` in the ZIP or
 `{"type": "angle", "angle": "guest"}` for an angle with a close microphone.
-Channels are numbered from one. Assigned channels of the main recording are
-mixed into both ears.
+Channels are numbered from one. When two or more channels of the main recording
+are assigned, only those are mixed, into both ears. A room microphone or a spare
+channel that has no speaker is left out.
 
 `nudge` is in seconds. Positive values move the angle's picture later, and
 negative values move it earlier. Use `0.029` to move a picture later by
@@ -98,6 +99,9 @@ recognizable shared sound with the reference recording. ZIP64 archives are
 supported. The byte limit is the free space measured before extraction minus
 1 GiB reserved for temporary output. The ZIP can contain up to 128 entries.
 Keep the original footage and manifest when replaying an edit.
+
+A cut list can be up to 8 MB, about 25,000 cuts with short file names. A plan with more is refused
+before rendering, so every returned list can be used as the edit input again.
 
 ## Measured limits
 
