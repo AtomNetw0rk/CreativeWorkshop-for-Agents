@@ -55,6 +55,7 @@ CAPABILITY_FIXTURES = {
     "document.scan.cleanup": os.path.join(ROOT, "conformance", "fixtures", "document", "scan.pdf"),
     "vector.convert.icon-font": os.path.join(ROOT, "conformance", "fixtures", "archive", "icons.zip"),
     "image.layers.to-psd": os.path.join(ROOT, "conformance", "fixtures", "layered", "character.ai"),
+    "video.timeline.beat-edit": os.path.join(ROOT, "conformance", "fixtures", "archive", "beat-clips.zip"),
     "audio.edit.fit-length": os.path.join(ROOT, "conformance", "fixtures", "audio", "music.ogg"),
     "audio.restore.enhance-speech": os.path.join(ROOT, "conformance", "fixtures", "audio", "speech.flac"),
     "document.convert.markup": os.path.join(ROOT, "conformance", "fixtures", "document", "sample.md"),
@@ -85,6 +86,10 @@ CAPABILITY_FIXTURES = {
 
 EXTRA_FIXTURES = {      # when a second input needs more than any file of its type
     "document.generate.photo-calendar": {"events": os.path.join(ROOT, "conformance", "fixtures", "data", "dates.csv")},
+    "video.timeline.beat-edit": {
+        "audio": os.path.join(ROOT, "conformance", "fixtures", "audio", "music.ogg"),
+        "edit": os.path.join(ROOT, "conformance", "fixtures", "data", "beat-cuts.json"),
+    },
     "video.timeline.chapters": {"chapters": os.path.join(ROOT, "conformance", "fixtures", "text", "chapters.txt")},
     "video.timeline.join-continuation": {"following": os.path.join(ROOT, "conformance", "fixtures", "video", "continuation-following.mp4")},
     "font.merge.combine": {"other": os.path.join(ROOT, "conformance", "fixtures", "font", "greek.ttf")},
