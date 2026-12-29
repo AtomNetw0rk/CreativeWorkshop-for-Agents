@@ -439,9 +439,7 @@ def audio_analyze_spectrogram(inp, s, out_dir):
 
 def audio_analyze_waveform(inp, s, out_dir):
     w, h = int(s.get("width", 800)), int(s.get("height", 240))
-    color = str(s.get("color", "#7C5CFF")).strip().lstrip("#")
-    if not re.fullmatch(r"[0-9a-fA-F]{6}", color):
-        color = "7C5CFF"
+    color = _hex(s.get("color", "#7C5CFF"), "color")
     out = os.path.join(out_dir, "waveform.png")
     _run(["-i", inp, "-lavfi", f"showwavespic=s={w}x{h}:colors=0x{color}", "-frames:v", "1", out])
     return {"image": {"path": out, "format": "png", "props": _png_props(out)}}
@@ -634,7 +632,7 @@ def audio_master_eq(inp, s, out_dir):
 
 def audio_master_limit(inp, s, out_dir):
     ceiling = max(0.0625, min(1.0, 10.0 ** (float(s.get("ceiling_db", -1.0)) / 20.0)))
-    return {"audio": _audio_filter(inp, f"alimiter=limit={ceiling:.5f}:level=disabled", out_dir)}
+    return {"audio": _audio_filter(inp, f"alimiter=limit={ceiling:.5f}:level=disabled:latency=1", out_dir)}
 
 
 def audio_master_normalize(inp, s, out_dir):
@@ -1558,7 +1556,8 @@ def video_restore_clean_up(inp, s, out_dir):
 
 
 def video_stabilize_deshake(inp, s, out_dir):
-    rx, ry = int(s.get("rx", 16)), int(s.get("ry", 16))
+    # FFmpeg only takes multiples of 16. The next one up still searches as far as was asked.
+    rx, ry = (-(-int(s.get(name, 16)) // 16) * 16 for name in ("rx", "ry"))
     out = os.path.join(out_dir, "video.mp4")
     _run(["-i", inp, "-vf", f"deshake=rx={rx}:ry={ry}"] + _video_encode_args() + [out])
     return {"video": _video_out(out, "mp4")}
@@ -2258,6 +2257,18 @@ def audio_edit_split(inp, s, out_dir):
         args = ["-i", inp, "-vn", "-f", "segment", "-segment_time", f"{seg:.3f}", "-c:a", codec]
         if lossy:
             _encode_lossy(args, codec, "192k", pattern)
+        elif fmt == "flac":
+            # Cut straight to FLAC, every part keeps its place in the recording and has no length. Cut to WAV first.
+            args[-1] = _probe(inp)["wav_codec"]
+            _run(args + [os.path.join(stage, "part_%04d.wav")])
+            waves = sorted(name for name in os.listdir(stage) if name.endswith(".wav"))
+            for at in range(0, len(waves), 50):  # many files a run, within the command line limit of Windows
+                batch = waves[at:at + 50]
+                _run([arg for name in batch for arg in ("-i", name)] +
+                     [arg for n, name in enumerate(batch) for arg in ("-map", str(n), "-c:a", "flac", name[:-3] + "flac")],
+                     cwd=stage)
+            for name in waves:
+                os.remove(os.path.join(stage, name))
         else:
             _run(args + [pattern])
         out = os.path.join(out_dir, "audio-parts.zip")
@@ -2430,8 +2441,8 @@ def video_composite_text_overlay(inp, s, out_dir):
     # FFmpeg would draw a Windows line break as two
     text = re.sub("\r\n|[\r\v\f\x85\u2028\u2029]", "\n", str(s.get("text", "Sample Title")))
     size = int(s.get("font_size", 28))
-    color = str(s.get("color", "white")).strip() or "white"
-    box_color = str(s.get("box_color", "black@0.5")).strip()
+    color = _long_hex(str(s.get("color", "white")).strip()) or "white"
+    box_color = _long_hex(str(s.get("box_color", "black@0.5")).strip())
     pos = s.get("position", "bottom")
     m = int(s.get("margin", 16))
     info = _probe(inp)
@@ -2922,8 +2933,14 @@ def video_composite_green_screen(inp, s, out_dir, background=None):
 CAPTION_FONT = "Poppins ExtraBold"
 
 
+def _long_hex(value):
+    """FFmpeg does not know that #f00 is short for #ff0000."""
+    return re.sub(r"^#([0-9a-fA-F])([0-9a-fA-F])([0-9a-fA-F])(?=@|$)", r"#\1\1\2\2\3\3", value)
+
+
 def _hex(value, name):
     value = str(value).strip().lstrip("#")
+    value = _long_hex(f"#{value}")[1:]
     if not re.fullmatch(r"[0-9a-fA-F]{6}", value):
         raise ValueError(f"{name} must be a hex colour such as #FFD400")
     return value.upper()
