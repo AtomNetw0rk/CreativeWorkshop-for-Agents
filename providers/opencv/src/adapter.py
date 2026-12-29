@@ -212,6 +212,19 @@ def merge_exposures(path, settings, out_dir, following):
                             "use the darker and brighter photos of one bracketed shot, straight from the camera") from exc
 
 
+def film_look(path, settings, out_dir):
+    if os.path.dirname(__file__) not in sys.path:
+        sys.path.insert(0, os.path.dirname(__file__))
+    import film_stock
+    import surface
+    try:
+        return {"video": film_stock.shoot(path, settings, out_dir)}
+    except surface.DecodeError as exc:
+        raise ProviderError("input.unreadable", str(exc), "check the source video or export it again") from exc
+    except film_stock.Unsuitable as exc:
+        raise ProviderError("input.unsuitable", str(exc), "export the video as standard range (SDR, BT.709) first") from exc
+
+
 def join_continuation(path, settings, out_dir, following):
     if os.path.dirname(__file__) not in sys.path:
         sys.path.insert(0, os.path.dirname(__file__))
@@ -248,6 +261,7 @@ HANDLERS = {"image.adjust.brighten-faces": ("image", brighten_faces),
             "image.composite.panorama": ("image", stitch_panorama),
             "video.analyze.global-motion": ("video", global_motion_report),
             "video.analyze.track-faces": ("video", track_faces),
+            "video.color.film-stock": ("video", film_look),
             "video.composite.replace-surface": ("video", replace_surface),
             "video.generate.blocking": ("plan", preview),
             "video.restore.remove-object": ("video", remove_object),
