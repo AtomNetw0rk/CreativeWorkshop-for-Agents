@@ -130,7 +130,7 @@ class JoinContinuation(unittest.TestCase):
             ("shape.mp4", [frame[:, :100] for frame in frames], {}, "aspect ratios"),
             ("hdr.mp4", frames, {"extra": ("-vf", "setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc")}, "HDR"),
             ("short.mp4", frames[:2], {}, "fewer than three"),
-            ("vfr.mp4", frames, {"extra": ("-vf", "setpts=PTS+floor(N/3)", "-fps_mode", "vfr")}, "variable frame rate"),
+            ("vfr.mp4", frames, {"extra": ("-vf", "setpts=PTS+3*floor(N/10)", "-fps_mode", "vfr")}, "variable frame rate"),
         ]
         for name, pictures, options, message in cases:
             with self.subTest(name=name):
@@ -207,6 +207,59 @@ class JoinContinuation(unittest.TestCase):
             digests.append([hashlib.sha256(Path(item["path"]).read_bytes()).hexdigest()
                             for item in outputs.values()])
         self.assertEqual(*digests)
+
+    def quiet(self, kind, count=30):
+        """A still camera with one small moving subject, a gentle zoom, or nothing moving at all."""
+        random = np.random.default_rng(3)
+        room = cv2.GaussianBlur(random.integers(0, 255, (180, 320, 3), np.uint8), (0, 0), 4)
+        room = cv2.normalize(room, None, 40, 210, cv2.NORM_MINMAX)
+        face = cv2.GaussianBlur(random.integers(0, 255, (72, 56, 3), np.uint8), (0, 0), 2)
+        face = cv2.normalize(face, None, 20, 240, cv2.NORM_MINMAX)
+        frames = []
+        for index in range(count):
+            frame = room.copy()
+            if kind == "speaker":
+                place = np.float32([[1, 0, 130 + 4 * np.sin(index / 9)], [0, 1, 50 + 3 * np.sin(index / 6)]])
+                cv2.warpAffine(face, place, (320, 180), dst=frame, borderMode=cv2.BORDER_TRANSPARENT)
+            elif kind == "zoom":
+                turn = cv2.getRotationMatrix2D((160, 90), 0, 1.1 + 0.005 * index)
+                frame = cv2.warpAffine(room, turn, (320, 180), flags=cv2.INTER_CUBIC)
+            frames.append(np.clip(frame + random.normal(0, 1, frame.shape), 0, 255).astype(np.uint8))
+        return frames
+
+    def test_quiet_shots_with_small_motion(self):
+        for kind in ("speaker", "zoom"):
+            frames = self.quiet(kind)
+            first = write(self.root / f"{kind}.mp4", frames[:16], fps="24")
+            for repeated in (0, 1, 5):
+                with self.subTest(kind=kind, repeated=repeated):
+                    second = write(self.root / f"{kind}{repeated}.mp4", shifted(frames[16 - repeated:]), fps="24")
+                    _, report = self.join(second, first=first, sound="none")
+                    self.assertEqual(report["frames_repeated"], repeated, report)
+
+    def test_still_shot_and_backwards_motion_are_refused(self):
+        frames = self.quiet("still")
+        first = write(self.root / "still.mp4", frames[:16])
+        with self.assertRaisesRegex(Refused, "match equally well"):
+            self.join(write(self.root / "still-next.mp4", frames[12:]), first=first)
+        backwards = write(self.root / "backwards.mp4", self.source[4:17][::-1])
+        with self.assertRaisesRegex(Refused, "do not appear to continue"):
+            self.join(backwards)
+
+    def test_slightly_uneven_frame_times_become_even(self):
+        uneven = write(self.root / "uneven.mp4", self.source[13:], extra=(
+            "-vf", "settb=1/90000,setpts='N*3000+400*mod(N,2)'", "-fps_mode", "passthrough",
+            "-enc_time_base", "1/90000", "-video_track_timescale", "90000"))
+        _, report = self.join(uneven, sound="none")
+        self.assertEqual(report["frames_repeated"], 5)
+        self.assertIn("uneven", report["warnings"][0])
+
+    def test_no_settle_time_leaves_the_colour_alone(self):
+        incoming = shifted(self.source[13:])
+        second = Clip(write(self.root / "colour.mp4", incoming), 24, keep_tail=False)
+        first = Clip(self.first, 24, keep_tail=True)
+        _, report = self.join(second.path, first=first.path, settle=0, sound="none")
+        self.assertAlmostEqual(report["color_step_before"], report["color_step_after"], delta=0.5)
 
     def test_dark_slow_clip_without_repeated_pictures(self):
         source = shot(speed=1, dark=True)

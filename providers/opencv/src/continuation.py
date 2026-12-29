@@ -11,7 +11,8 @@ from continuation_media import Clip, Refused, audio_segments, encode
 
 
 MAX_REPEAT_ERROR = 4.0
-MIN_MOTION = 0.12  # pixels per frame in the small analysis image
+CLOSE = 1.08  # squared errors this near each other cannot be told apart
+MIN_MOTION = 0.06  # pixels per frame in the small analysis image
 
 
 def fit(reference, incoming):
@@ -41,80 +42,109 @@ def aligned(left, right):
     map_x, map_y = x + flow[:, :, 0], y + flow[:, :, 1]
     valid = (map_x >= 1) & (map_x < width - 1) & (map_y >= 1) & (map_y < height - 1)
     warped = cv2.remap(right, map_x, map_y, cv2.INTER_LINEAR)
-    strength = cv2.cornerMinEigenVal(gray[0], 5)
-    features = strength > max(0.0001, float(np.quantile(strength, 0.75)))
-    speed = float(np.median(np.linalg.norm(flow[features], axis=-1))) if features.any() else 0.0
-    return left[valid], warped[valid], speed, flow
+    return left[valid], warped[valid], flow
 
 
-def motion(frames):
-    return [aligned(left, right)[2] for left, right in zip(frames, frames[1:])]
+def activity(*runs):
+    """Where the shot changes over time. A speaker moves in front of a background that says nothing."""
+    changes = [cv2.absdiff(a, b).astype(np.float32).mean(axis=2) for run in runs for a, b in zip(run, run[1:])]
+    weight = cv2.GaussianBlur(np.mean(changes, axis=0), (0, 0), 3) ** 2
+    return weight / weight.mean() if weight.mean() > 1e-6 else np.ones_like(weight)
+
+
+def motion(frames, weight):
+    """Speed of the moving parts, in pixels per frame of the small analysis image."""
+    return [float(np.average(np.linalg.norm(aligned(left, right)[2], axis=2), weights=weight))
+            for left, right in zip(frames, frames[1:])]
+
+
+def compare(reference, incoming, weight):
+    """Plain mean error, and squared error that counts the moving parts more, after matching colour."""
+    reference, incoming = np.asarray(reference), np.asarray(incoming)
+    gain, offset = fit(reference, incoming)
+    # An unconstrained fit with zero gain could call an unrelated flat image a match.
+    estimate = np.clip(incoming * gain.clip(0.6, 1.65) + offset.clip(-65, 65), 0, 255)
+    residual = np.abs(reference.astype(np.float32) - estimate)
+    squared = (residual ** 2).mean(axis=-1).reshape(-1, *weight.shape).mean(axis=0)
+    return float(residual.mean()), float((squared * weight).mean())
 
 
 def match_error(reference, incoming):
     gain, offset = fit(reference, incoming)
-    # An unconstrained fit with zero gain could call an unrelated flat image a match.
-    estimate = corrected(incoming, gain.clip(0.6, 1.65), offset.clip(-65, 65), 1)
-    residual = np.abs(reference.astype(np.float32) - estimate)
-    return float(np.mean(residual))
+    return float(np.abs(reference - np.clip(incoming * gain + offset, 0, 255)).mean())
 
 
-def no_overlap(tail, head):
-    a, b, speed, flow = aligned(tail[-1], head[0])
-    before = aligned(tail[-2], tail[-1])
-    after = aligned(head[0], head[1])
-    neighbors = [before[2], after[2]]
-    if not len(a) or min(neighbors) < MIN_MOTION or not 0.55 * max(neighbors) <= speed <= 1.65 * min(neighbors):
-        return None
-    # Use a field comparison as well as speed, to catch reversals and cuts.
-    for adjacent in (before[3], after[3]):
-        moving = np.linalg.norm(adjacent, axis=2) > 0.35 * max(neighbors)
-        if moving.any():
-            step = float(np.median(np.linalg.norm(flow[moving] - adjacent[moving], axis=1)))
-            if step > 0.85 * max(neighbors):
-                return None
-    error = match_error(a, b)
-    if error > max(3.0, 1.5 * max(match_error(*before[:2]), match_error(*after[:2])) + 0.5):
-        return None
-    return error
+def join_kind(tail, head, weight, repeats):
+    """Tell whether head[0] repeats tail[-1], follows it, runs backwards or belongs elsewhere.
+
+    The step across the join is measured in steps of the motion before and after it, so a repeat
+    is 0, the next picture is 1 and the picture before is -1.
+    """
+    def apart(a, b):
+        return compare([a], [b], weight)[1]
+
+    flow = aligned(tail[-1], head[0])[2]
+    around = aligned(tail[-2], tail[-1])[2], aligned(head[0], head[1])[2]
+    powers = [float(np.average((field ** 2).sum(axis=2), weights=weight)) for field in around]
+    if min(powers) < MIN_MOTION ** 2:
+        return "unclear"
+    before, after = [float(np.average((flow * field).sum(axis=2), weights=weight)) / power
+                     for field, power in zip(around, powers)]
+    if before < -0.5:
+        return "backwards"
+    changes = apart(tail[-2], tail[-1]), apart(head[0], head[1])
+    if not repeats:
+        return "follows" if before > 0.2 and after > 0.2 and apart(tail[-1], head[0]) <= 1.6 * max(changes) else "elsewhere"
+    # Tiny motion is noisy to track. Squared differences grow with the square of the distance, so
+    # the pictures two apart are about 3 changes farther than the join, or 1 if head[0] is a repeat.
+    join = apart(tail[-1], head[0])
+    farther = [(apart(tail[-2], head[0]) - join) / max(changes[0], 0.01),
+               (apart(tail[-1], head[1]) - join) / max(changes[1], 0.01)]
+    # Both measures are 0 for a repeat and 1 for the next picture, and they fail in different ways.
+    step = ((before + after) / 2 + (np.mean(farther) - 1) / 2) / 2
+    return "follows" if 0.3 < step < 1.7 else "repeats"
 
 
 def overlap_for(tail, head, limit, override, warnings):
+    weight = activity(tail, head)
     if override >= 0:
-        error = match_error(np.asarray(tail[-override:]), np.asarray(head[:override])) if override else None
+        error = compare(tail[-override:], head[:override], weight)[0] if override else None
         return override, error, None
 
-    # A regular spatial sample is enough to rank candidates. Keep all pixels for
-    # the final correction fit and for motion at the join.
-    tail_sample = np.asarray(tail)[:, ::2, ::2]
-    head_sample = np.asarray(head)[:, ::2, ::2]
-    scores = [(match_error(tail_sample[-count:], head_sample[:count]), count)
-              for count in range(1, limit + 1)]
-    plausible = sorted((error, count) for error, count in scores if error <= MAX_REPEAT_ERROR)
-    zero_error = no_overlap(tail, head)
-    if zero_error is not None:
-        return 0, zero_error, min((score for score, _ in scores), default=None)
-    if not plausible:
+    scores = {}
+    for count in range(1, limit + 1):
+        pick = np.unique(np.linspace(0, count - 1, 8).round().astype(int))      # eight pairs are enough to rank
+        scores[count] = compare([tail[at - count] for at in pick], [head[at] for at in pick], weight)
+    plausible = {count: score[1] for count, score in scores.items() if score[0] <= MAX_REPEAT_ERROR}
+    best = min(plausible, key=plausible.get, default=None)
+
+    def runner_up(chosen):
+        return min((score[0] for count, score in scores.items() if count != chosen), default=None)
+
+    if best in (None, 1):
+        kind = join_kind(tail, head, weight, best)
+        if kind == "follows":
+            return 0, match_error(*aligned(tail[-1], head[0])[:2]), runner_up(0)
+        if kind == "backwards":
+            best = None
+    if best is None:
         raise Refused("the two clips do not appear to continue the same motion",
                       "use consecutive clips from the same take, or set overlap if the cut is known")
-
-    best = plausible[0][0]
-    stationary = (limit > 1 and max(motion(tail[-min(limit, 4):])) < MIN_MOTION
-                  and max(motion(head[:min(limit, 4)])) < MIN_MOTION)
-    tolerance = 1.0 if stationary else 0.28
-    close = [count for error, count in plausible if error <= best + tolerance]
+    speeds = motion(tail[-2:], weight) + motion(head[:2], weight)
+    margin = 1.0 if max(speeds) < MIN_MOTION else 0.15      # in a still shot only compression differs
+    close = [count for count, score in plausible.items() if score <= plausible[best] * CLOSE + margin]
     if max(close) - min(close) > 2:
         raise Refused("several repeated frame counts match equally well", "set overlap to the known repeated frame count")
     chosen = min(close)
     if len(close) > 1:
         warnings.append("Nearby overlap counts match equally well. Used the smallest.")
-    return chosen, scores[chosen - 1][0], min(
-        (error for error, count in scores if count != chosen), default=None)
+    return chosen, scores[chosen][0], runner_up(chosen)
 
 
 def pause_at_join(tail, head, maximum):
-    before = float(np.median(motion(tail[-5:])))
-    speeds = motion(head[:12])
+    weight = activity(tail[-5:], head[:12])
+    before = float(np.median(motion(tail[-5:], weight)))
+    speeds = motion(head[:12], weight)
     after = float(np.median(speeds[:3]))
     if not maximum or len(speeds) < 4:
         return 0, before, after
@@ -139,8 +169,8 @@ def edit_pictures(first, second, cut, gain, offset, amount, settle):
             if index < cut:
                 continue
             age = (index - cut) / float(first.fps)
-            if amount and (age == 0 or age < settle):
-                fraction = age / settle if settle else 0
+            if amount and age < settle:
+                fraction = age / settle
                 weight = 1 - fraction * fraction * (3 - 2 * fraction)
                 frame = corrected(frame, gain, offset, amount * weight)
             yield frame
@@ -175,7 +205,12 @@ def join(path, following, settings, out_dir):
         warnings.append("Color correction reached a gain or offset limit.")
     gain, offset = gain.clip(0.7, 1.4), offset.clip(-40, 40)
     amount, settle = settings.get("match_color", 1), settings.get("settle", 1)
-    left, right, _, _ = aligned(tail[-1], head[cut])
+    if not settle:
+        amount = 0      # no time to fade out means no correction
+    for name, clip in (("first clip", first), ("continuation", second)):
+        if clip.uneven:
+            warnings.append(f"The {name} has slightly uneven frame times. The joined video has even ones.")
+    left, right, _ = aligned(tail[-1], head[cut])
     step_before = float(np.abs(left.mean(axis=0) - right.mean(axis=0)).mean())
     step_after = float(np.abs(left.mean(axis=0) - corrected(right, gain, offset, amount).mean(axis=0)).mean())
     sound = settings.get("sound", "both")
