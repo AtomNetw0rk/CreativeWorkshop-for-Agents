@@ -19,7 +19,7 @@ BINDING = "video.timeline.export-edit@1"
 def dispatch(method, params):
     if method == "describe":
         return {"provider": "opentimelineio", "upstream_version": otio.__version__, "bindings": [BINDING]}
-    if method == "invoke" and params["capability"] == BINDING:
+    if method == "invoke" and params.get("capability") == BINDING:
         return {"outputs": export(params["inputs"], params["settings"], params["output_dir"])}
     raise EditError(f"Unsupported method or capability: {method}")
 
@@ -28,17 +28,22 @@ def main():
     for line in sys.stdin:
         if not line.strip():
             continue
-        request = {}
+        request_id = None
         try:
             request = json.loads(line)
-            result = dispatch(request["method"], request.get("params") or {})
-            reply = {"result": result}
-        except (EditError, KeyError, ValueError, OSError, BadZipFile, RuntimeError) as exc:
+            if not isinstance(request, dict):
+                raise EditError("The request must be an object")
+            request_id = request.get("id")
+            params = request.get("params")
+            if not isinstance(params, (dict, type(None))):
+                raise EditError("params must be an object")
+            reply = {"result": dispatch(request.get("method"), params or {})}
+        except (EditError, LookupError, TypeError, AttributeError, ValueError, OSError, BadZipFile, RuntimeError) as exc:
             reply = {"error": {"code": -32000, "message": str(exc), "data": {
                 "code": "export-edit.invalid", "message": str(exc),
                 "fix": "Check the cut list, media map, original media, and export settings.",
             }}}
-        print(json.dumps({"jsonrpc": "2.0", "id": request.get("id"), **reply}), flush=True)
+        print(json.dumps({"jsonrpc": "2.0", "id": request_id, **reply}), flush=True)
 
 
 if __name__ == "__main__":

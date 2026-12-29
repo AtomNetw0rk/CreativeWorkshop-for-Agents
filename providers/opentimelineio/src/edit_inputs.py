@@ -207,7 +207,8 @@ def read_tracks(document, media, rate):
             key = clip["media"]
             item = require_media(media, key, kind)
             clock = item.fps if kind == "video" else item.sample_rate
-            first = item.picture[0] if kind == "video" else F(0)
+            # Frame zero is the first picture and sample zero the first sound, however late the file starts them.
+            first = item.picture[0] if kind == "video" else item.sound[0]
             start, end = (first + F(integer(clip[edge], edge)) / clock for edge in edges)
             at = F(integer(clip["at"], "at"), authored_rate)
             speed = rational(clip.get("speed", 1))

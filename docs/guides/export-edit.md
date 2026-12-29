@@ -73,8 +73,11 @@ members of an input archive. Local files use absolute paths instead.
 - **edit-cut-list.** Put a `media` object with `{"path":"..."}` entries in the
   cut list. The optional map overrides paths by their media ID. Track
   `at` and marker positions are timeline frames. Video `in` and `out` are
-  frames at the source rate. Audio uses `in_sample` and `out_sample`. Endpoints
-  are exclusive. An optional positive `speed` must preserve both endpoints.
+  frames at the source rate. Audio uses `in_sample` and `out_sample`. Frame
+  zero is the first picture in the file and sample zero is the first sound,
+  even when the file starts either of them late. The report gives source times
+  on the file's own clock and warns when sound and picture start apart.
+  Endpoints are exclusive. An optional positive `speed` must preserve both endpoints.
 - **multicam.** Supply the original camera files under the names written in the
   report, or map those names as above. An external recorder needs the
   `external` entry. It uses the report's reference clock with offset zero and

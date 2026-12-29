@@ -11,7 +11,7 @@ from zipfile import ZipFile, ZipInfo, ZIP_STORED
 import opentimelineio as otio
 
 from edit_inputs import json_file, pick_rate, read_edit, source_map
-from edit_media import inspect_media, safe_name, stage_media
+from edit_media import SOUND_JOIN, inspect_media, safe_name, stage_media
 from edit_time import EditError, timecode
 from edit_writer import media_url, verify, write_checked
 
@@ -123,6 +123,10 @@ def export(inputs, settings, output_dir):
                 warnings.append(f"The frames of {key!r} are unevenly timed, by up to {float(item.stray * 1000):.1f} ms.")
             if item.start:
                 warnings.append(f"{key!r} has recorded timecode. Its source times in the timeline start there.")
+            late = item.sound[0] - item.picture[0]
+            if document.get("kind") == "edit-cut-list" and item.fps and item.sample_rate and abs(late) > SOUND_JOIN:
+                warnings.append(f"The sound of {key!r} starts {abs(float(late)):.3f} s {'after' if late > 0 else 'before'} its "
+                                "picture. Sample 0 is its first sound, so allow for that when placing it.")
         instructions += "".join(f"\n\nCheck: {line}" for line in warnings)
         instructions += ("\n\nIf the editor cannot find media, use its relink dialog and choose the unpacked media "
                          "folder or original media location.\n\n" + privacy + "\n\nEditor test: " + EDITOR_TEST + ".\n")

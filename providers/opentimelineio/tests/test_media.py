@@ -3,6 +3,7 @@
 from fractions import Fraction as F
 import json
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 import unittest
@@ -77,6 +78,33 @@ class MediaTests(unittest.TestCase):
         path = make(self.root / "late.mp4", "-itsoffset", "0.05", *PICTURE, *SOUND, "-c:v", "libx264", "-c:a", "aac")
         report, _ = self.export(self.one_clip(path))
         self.assertEqual(report["tracks"][0]["cuts"][0]["free_before_seconds"], "0")
+
+    def test_sample_zero_is_the_first_sound_even_when_it_starts_late(self):
+        path = make(self.root / "late.mp4", *PICTURE, "-itsoffset", "0.25", *SOUND, "-map", "0:v", "-map", "1:a",
+                    "-c:v", "libx264", "-c:a", "aac")
+        # The decoder says where the first sample is, independently of the packet times read by the exporter.
+        decoded = subprocess.run([FFMPEG, "-hide_banner", "-i", str(path), "-map", "0:a", "-af", "ashowinfo", "-f", "null", "-"],
+                                 capture_output=True, text=True, check=True).stderr
+        origin = int(re.search(r"\bn:0 pts:(\d+)", decoded)[1])
+        self.assertGreater(origin, 10_000)
+        document = self.one_clip(path)
+        document["tracks"].append({"kind": "audio", "name": "Sound", "clips": [
+            {"media": "camera", "at": 6, "in_sample": 0, "out_sample": 48000}]})
+        report, text = self.export(document)
+        cut = report["tracks"][1]["cuts"][0]
+        self.assertEqual((F(cut["source_in_seconds"]), F(cut["source_out_seconds"])),
+                         (F(origin, 48000), F(origin + 48000, 48000)))
+        self.assertEqual((cut["timeline_in_seconds"], cut["free_before_seconds"]), ("1/4", "0"))
+        self.assertTrue(any("after its picture" in line for line in report["warnings"]))
+        timeline = otio.adapters.read_from_string(text, adapter_name="otio_json")
+        clip = timeline.tracks[1][1]
+        self.assertEqual(clip.source_range.start_time, otio.opentime.RationalTime(origin, 48000))
+        self.assertEqual(clip.source_range.duration, otio.opentime.RationalTime(48000, 48000))
+        self.assertEqual(clip.media_reference.available_range.start_time, clip.source_range.start_time)
+        self.assertEqual(clip.range_in_parent().start_time.to_seconds(), 0.25)
+        document["tracks"][1]["clips"][0]["out_sample"] = 48000 * 5
+        with self.assertRaisesRegex(EditError, "outside available"):
+            self.export(document)
 
     def test_recorded_timecode_is_the_start_of_the_source(self):
         path = make(self.root / "card.mov", *PICTURE, "-c:v", "libx264", "-timecode", "10:15:22:00")
