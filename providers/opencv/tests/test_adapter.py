@@ -55,6 +55,79 @@ def pictures(path):
     return list(np.frombuffer(raw, np.uint8).reshape(-1, height, width, 3))
 
 
+class ActionPhoto(unittest.TestCase):
+    """A red ball thrown across a textured wall: quick at the start, slow at the end, with a still camera."""
+    SIZE, COUNT, FPS = (640, 360), 40, 20
+
+    @classmethod
+    def setUpClass(cls):
+        tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(tmp.cleanup)
+        cls.dir = tmp.name
+        random = np.random.default_rng(3)
+        small = random.integers(90, 140, (36, 64, 3), np.uint8)
+        cls.wall = cv2.resize(small, cls.SIZE, interpolation=cv2.INTER_CUBIC)
+        cls.path = os.path.join(cls.dir, "throw.avi")
+        cls.write(cls.path, [(40 + int(560 * (1 - (1 - n / 39) ** 2)), 180) for n in range(cls.COUNT)])
+        cls.still = os.path.join(cls.dir, "still.avi")
+        cls.write(cls.still, [None] * 10)
+
+    @classmethod
+    def write(cls, path, places):
+        video = cv2.VideoWriter(path, cv2.VideoWriter_fourcc(*"MJPG"), cls.FPS, cls.SIZE)
+        for place in places:
+            picture = cls.wall.copy()
+            if place:
+                cv2.circle(picture, place, 22, (20, 20, 230), -1)
+            video.write(picture)
+        video.release()
+
+    def make(self, path=None, **settings):
+        with tempfile.TemporaryDirectory() as out:
+            request = {"jsonrpc": "2.0", "id": 1, "method": "invoke", "params": {
+                "capability": "video.frames.action-photo@1", "inputs": {"video": {"path": path or self.path}},
+                "settings": settings, "output_dir": out}}
+            reply = json.loads(subprocess.run([sys.executable, "-I", ADAPTER], input=json.dumps(request) + "\n",
+                                              capture_output=True, text=True, check=True).stdout)
+            if "error" in reply:
+                return reply["error"]["data"]
+            image = reply["result"]["outputs"]["image"]
+            return cv2.imdecode(np.fromfile(image["path"], np.uint8), cv2.IMREAD_COLOR), image["props"]
+
+    @staticmethod
+    def balls(picture):
+        red = ((picture[..., 2] > 170) & (picture[..., 1] < 80)).astype(np.uint8)
+        _, _, stats, centres = cv2.connectedComponentsWithStats(red)
+        return sorted(float(centres[i][0]) for i in range(1, len(stats)) if stats[i][4] > 200)
+
+    def test_shows_the_subject_at_each_moment_on_a_clean_background(self):
+        picture, props = self.make(moments=4)
+        self.assertEqual(props, {"width": 640, "height": 360, "moments": 4})
+        self.assertEqual(len(self.balls(picture)), 4)
+        self.assertLess(np.abs(picture[:100].astype(int) - self.wall[:100]).mean(), 4)
+
+    def test_distance_spacing_is_more_even_than_time_spacing(self):
+        by_distance = np.diff(self.balls(self.make(moments=5)[0]))
+        by_time = np.diff(self.balls(self.make(moments=5, spacing="time")[0]))
+        self.assertLess(by_distance.std(), by_time.std() / 2)
+
+    def test_fade_makes_earlier_moments_see_through(self):
+        solid = self.make(moments=4)[0]
+        faded = self.make(moments=4, fade=0.9)[0]
+        redness = [int(faded[180, round(x), 2]) - int(faded[180, round(x), 1]) for x in self.balls(solid)]
+        self.assertEqual(redness, sorted(redness))                        # each moment stronger than the one before
+        self.assertLess(redness[0], redness[-1] / 3)
+
+    def test_start_and_end_choose_the_part(self):
+        picture, _ = self.make(moments=3, start=1.0, end=1.95)
+        self.assertGreater(min(self.balls(picture)), 400)
+
+    def test_refuses_a_video_where_nothing_moves(self):
+        self.assertEqual(self.make(self.still)["code"], "input.unsuitable")
+
+    def test_refuses_a_file_that_is_not_a_video(self):
+        self.assertEqual(self.make(os.path.join(self.dir, "missing.mp4"))["code"], "input.unreadable")
+
 class ReplaceSurface(unittest.TestCase):
     """A sign whose wrong lettering keeps changing, on a wall seen by a moving camera, with someone walking past."""
     SIZE, COUNT, FPS = (480, 270), 30, 15
