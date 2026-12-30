@@ -37,12 +37,16 @@ FIXTURES = {
     "Any": os.path.join(ROOT, "conformance", "fixtures", "image", "landscape.png"),
 }
 CAPABILITY_FIXTURES = {
+    "design.template.render": os.path.join(ROOT, "docs", "guides", "fill-a-design", "badge.svg"),
     "video.restore.color-drift": os.path.join(ROOT, "conformance", "fixtures", "video", "color-drift.mkv"),
+    "audio.analyze.chords": os.path.join(ROOT, "conformance", "fixtures", "audio", "music.ogg"),
+    "video.frames.action-photo": os.path.join(ROOT, "conformance", "fixtures", "video", "thrown-ball.mp4"),
     "image.segment.sheet-panels": os.path.join(ROOT, "conformance", "fixtures", "image", "sheet-panels.png"),
     "design.chart.from-table": os.path.join(ROOT, "conformance", "fixtures", "data", "visitors.csv"),
     "design.chart.map": os.path.join(ROOT, "conformance", "fixtures", "data", "countries.csv"),
     "design.diagram.from-text": os.path.join(ROOT, "conformance", "fixtures", "text", "diagram.txt"),
     "design.typeset.sheet-music": os.path.join(ROOT, "conformance", "fixtures", "text", "song.txt"),
+    "document.generate.labels": os.path.join(ROOT, "conformance", "fixtures", "data", "addresses.csv"),
     "design.code.qr-batch": os.path.join(ROOT, "conformance", "fixtures", "data", "forms.csv"),
     "video.composite.twin-takes": os.path.join(ROOT, "conformance", "fixtures", "video", "twin-first.mp4"),
     "video.transform.flatten-360": os.path.join(ROOT, "conformance", "fixtures", "video", "room-360.mp4"),
@@ -98,8 +102,12 @@ CAPABILITY_FIXTURES = {
 }
 
 EXTRA_FIXTURES = {      # when a second input needs more than any file of its type
+    "design.template.render": {"list": os.path.join(ROOT, "docs", "guides", "fill-a-design", "guests.csv"),
+                               "photos": os.path.join(ROOT, "docs", "guides", "fill-a-design", "photos.zip")},
     "video.restore.lock-background": {"mask": os.path.join(ROOT, "conformance", "fixtures", "video", "background-mask.mkv")},
     "font.inspect.compare": {"other": os.path.join(ROOT, "conformance", "fixtures", "font", "greek.ttf")},
+    # the sample font names itself for old Macs only; nearly every font, and this copy, also does for Windows
+    "document.generate.labels": {"font": os.path.join(ROOT, "conformance", "fixtures", "font", "windows-names.ttf")},
     "document.generate.photo-calendar": {"events": os.path.join(ROOT, "conformance", "fixtures", "data", "dates.csv")},
     "video.timeline.beat-edit": {
         "audio": os.path.join(ROOT, "conformance", "fixtures", "audio", "music.ogg"),

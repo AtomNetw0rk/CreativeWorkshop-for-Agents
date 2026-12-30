@@ -30,6 +30,7 @@ import color_look  # noqa: E402
 import color_scopes  # noqa: E402
 import edit_blueprint as edits  # noqa: E402
 import shot_overlap  # noqa: E402
+import subtitle_readable  # noqa: E402
 import subtitle_sync  # noqa: E402
 import sound_mix  # noqa: E402
 import mono_compat  # noqa: E402
@@ -3728,6 +3729,25 @@ def video_subtitle_sync(inp, s, out_dir, video=None):
     return {"subtitle": {"path": out, "format": fmt, "props": {"format": fmt}}}
 
 
+def video_subtitle_make_readable(inp, s, out_dir):
+    text = _read_subtitles(inp)
+    if os.path.splitext(inp)[1].lower() in (".ass", ".ssa") or text.lstrip().startswith("[Script Info]"):
+        raise Stop("subtitle.unsupported-format", "ASS subtitles place and time their text in ways this cannot keep",
+                   "convert the file to SRT or WebVTT with video.subtitle.convert first")
+    vtt = bool(re.match(r"WEBVTT(?:\s|$)", text))
+    fmt = "vtt" if vtt else "srt"
+    made, report = subtitle_readable.make_readable(
+        text, vtt, int(s.get("max_line_length", 42)), int(s.get("max_lines", 2)),
+        float(s.get("reading_speed", 17)), float(s.get("min_seconds", 1)))
+    out, notes = os.path.join(out_dir, f"readable.{fmt}"), os.path.join(out_dir, "report.json")
+    with open(out, "w", encoding="utf-8", newline="\n") as f:
+        f.write(made)
+    with open(notes, "w", encoding="utf-8") as f:
+        json.dump(report, f, indent=2)
+    return {"subtitle": {"path": out, "format": fmt, "props": {"format": fmt}},
+            "report": {"path": notes, "format": "json", "props": {"still_hard_to_read": len(report["still_hard_to_read"])}}}
+
+
 def video_subtitle_burn_in(inp, s, out_dir, subtitle=None):
     sub_path = subtitle or str(s.get("subtitles_path") or "").strip()
     info = _probe(inp)
@@ -5193,6 +5213,7 @@ HANDLERS = {
     "video.subtitle.add-track": ("video", video_subtitle_add_track),
     "video.subtitle.burn-in": ("video", video_subtitle_burn_in),
     "video.subtitle.convert": ("subtitle", video_subtitle_convert),
+    "video.subtitle.make-readable": ("subtitle", video_subtitle_make_readable),
     "video.subtitle.sync": ("subtitle", video_subtitle_sync),
     "video.timeline.apply-edit-blueprint": ("video", video_timeline_apply_edit_blueprint),
     "video.timeline.auto-clip": ("video", video_timeline_auto_clip),

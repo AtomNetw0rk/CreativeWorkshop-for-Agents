@@ -2024,5 +2024,11 @@ class SimplifyTests(unittest.TestCase):
         self.assertIn("no outlines", self.run_on("")[0])
 
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from test_glyph_sheet import GlyphSheetTests  # noqa: E402, F401
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from test_edit_metrics import FontMetricsTests  # noqa: E402,F401
+
 if __name__ == "__main__":
     unittest.main()

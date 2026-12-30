@@ -330,11 +330,26 @@ def brighten_faces(path, settings, out_dir):
                             "check the settings with: bin/cw describe image.adjust.brighten-faces") from exc
 
 
+def action_photo(path, settings, out_dir):
+    if os.path.dirname(__file__) not in sys.path:
+        sys.path.insert(0, os.path.dirname(__file__))
+    import action_photo as action
+    try:
+        return {"image": action.make(path, settings, out_dir)}
+    except action.Unreadable as exc:
+        raise ProviderError("input.unreadable", str(exc), "check the source video or export it again") from exc
+    except action.Unsuitable as exc:
+        raise ProviderError("input.unsuitable", str(exc),
+                            "film one moving subject with the camera on a tripod, or choose the action with 'start' "
+                            "and 'end' and adjust 'threshold'") from exc
+
+
 HANDLERS = {"image.adjust.brighten-faces": ("image", brighten_faces),
             "image.composite.long-screenshot": ("image", long_screenshot),
             "image.composite.merge-exposures": ("image", merge_exposures),
             "image.composite.panorama": ("image", stitch_panorama),
             "video.analyze.global-motion": ("video", global_motion_report),
+            "video.frames.action-photo": ("video", action_photo),
             "video.analyze.track-faces": ("video", track_faces),
             "video.composite.replace-surface": ("video", replace_surface),
             "video.effects.motion-blur": ("video", add_motion_blur),
