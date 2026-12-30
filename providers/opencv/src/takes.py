@@ -314,6 +314,12 @@ def listed(archive):
     if total > MAX_BYTES:
         raise Unsuitable("the takes are larger than 2 GiB together")
     videos = [entry for entry in entries if entry[0].lower().endswith(VIDEOS)]
+    # The report and overview use the same normalized path to identify each take.
+    seen = set()
+    for name, _ in videos:
+        if name in seen:
+            raise Unsuitable(f"more than one take is called {name!r}. Give each take a different name")
+        seen.add(name)
     if len(videos) > MOST_TAKES:
         raise Unsuitable(f"{len(videos)} takes; compare at most {MOST_TAKES} at a time")
     others = [{"file": name, "why": "not a video"} for name, _ in entries if not name.lower().endswith(VIDEOS)]

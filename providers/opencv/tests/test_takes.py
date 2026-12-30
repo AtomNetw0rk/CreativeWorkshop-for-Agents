@@ -109,6 +109,12 @@ class CompareTakes(unittest.TestCase):
         report, _ = run(self.dir, pack(self.dir, files[::-1]))
         self.assertEqual([row["take"] for row in report["ranking"]], [f"blur{i}.mkv" for i in range(4)])
 
+    def test_distinct_takes_cannot_share_a_preview_name(self):
+        with open(self.takes["clean"], "rb") as clean, open(self.takes["soft"], "rb") as soft:
+            files = [("day/shot.mkv", clean.read()), ("day\\shot.mkv", soft.read())]
+        why = self.refused("input.unsuitable", pack(self.dir, files, "duplicate.zip"))
+        self.assertIn("day/shot.mkv", why)
+
     def test_order_in_the_archive_changes_nothing(self):
         report, made = run(self.dir, pack(self.dir, list(self.takes.values())[::-1], "reversed.zip"))
         self.assertEqual(report, self.report)
