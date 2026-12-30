@@ -20,6 +20,7 @@ from PIL import Image, ImageChops, ImageCms, ImageDraw, ImageEnhance, ImageOps, 
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_sheet_panels import SheetPanelsTest  # noqa: E402,F401
+from test_jigsaw import Jigsaw  # noqa: E402,F401
 
 ADAPTER = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src", "adapter.py")
 
@@ -2881,6 +2882,12 @@ class Adapter(unittest.TestCase):
         out = self._lens({"distortion": 0.5}, self._lens_grid("strong.png", k1=0.5))
         self.assertEqual(out.getchannel("G").getextrema()[0] < 100, True)
 
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from test_dither import DitherTests  # noqa: E402, F401
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from test_duotone import DuotoneTests  # noqa: E402,F401
 
 if __name__ == "__main__":
     unittest.main()
