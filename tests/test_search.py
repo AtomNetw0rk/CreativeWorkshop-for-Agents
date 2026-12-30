@@ -18,6 +18,7 @@ FIRST = {
     "photo too dark": "image.enhance.low-light",
     "convert nef to png": "image.format.develop-raw",
     "develop raw photo": "image.format.develop-raw",
+    "make a crossword": "document.generate.crossword",
     "make image smaller": ("image.geometry.resize", "image.compress.optimize", "image.compress.lossy",
                            "image.web.hero-compress", "image.compress.web-budget"),
     "merge pdfs": "document.pdf.merge",
@@ -62,6 +63,8 @@ FIRST = {
     "write subtitles from speech": "audio.transcribe.subtitles",
     "pdf to word": "document.convert.pdf-to-docx",
     "unlock pdf": "document.pdf.decrypt",
+    "certificates from a list": "design.template.render",
+    "fill a design from a csv": "design.template.render",
     "sign a pdf": "document.sign.apply",
     "remove exif from photo": "media.metadata.strip",
     "strip location from video": "media.metadata.strip",
@@ -71,6 +74,8 @@ FIRST = {
     "lottie to tgs": "animation.lottie.convert",
     "export lottie frames": "animation.render.frames",
     "rig a character": ("animation.character.rig-after-effects", "animation.rig-2d.from-layers"),
+    "generate a brick wall texture": "material.generate.procedural",
+    "generate a wood texture": "material.generate.procedural",
     "render a 3d model": ("3d.render.still", "3d.render.turntable"),
     "3d model thumbnail": "3d.render.still",
     "turntable video": "3d.render.turntable",
@@ -116,6 +121,8 @@ NEAR_THE_TOP = {
     "8 page zine from one sheet": "document.pdf.mini-zine",
     "turn a photo into line art": "image.convert.coloring-page",
     "kids coloring sheet": "image.convert.coloring-page",
+    "print address labels": "document.generate.labels",
+    "name badges from a list": "document.generate.labels",
 }
 NOT_BUILT = ("translate a pdf", "convert docx to pdf")
 
