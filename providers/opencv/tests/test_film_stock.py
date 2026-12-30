@@ -122,7 +122,7 @@ class FilmStock(unittest.TestCase):
 
             hdr = os.path.join(folder, "hdr.mp4")
             subprocess.run([surface.ffmpeg(), "-v", "error", "-i", source, "-vf", "setparams=color_trc=smpte2084", "-c:v", "libx264",
-                            "-color_trc", "smpte2084", hdr], check=True)
+                            "-color_trc", "smpte2084", "-metadata", "title=Video: take one", hdr], check=True)
             request = {"jsonrpc": "2.0", "id": 1, "method": "invoke", "params": {
                 "capability": "video.color.film-stock@1", "inputs": {"video": {"path": hdr}}, "settings": NONE, "output_dir": out}}
             adapter = os.path.join(os.path.dirname(HERE), "src", "adapter.py")

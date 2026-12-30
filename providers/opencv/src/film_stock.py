@@ -5,6 +5,7 @@ the height of the picture, so a small and a large copy of a video look alike. Th
 """
 
 import os
+import re
 import subprocess
 import tempfile
 from collections import deque
@@ -158,7 +159,9 @@ class Film:
 def check_range(path):
     about = subprocess.run([ffmpeg(), "-hide_banner", "-i", path], capture_output=True, text=True, encoding="utf-8",
                            errors="replace").stderr
-    line = next((line for line in about.splitlines() if "Video:" in line), "")
+    line = next((row for row in about.splitlines()
+                 if re.match(r"\s*Stream #0:\d+(?:\[\w+\])?(?:\([^)]*\))?: Video:", row)
+                 and "(attached pic)" not in row), "")
     if "smpte2084" in line or "arib-std-b67" in line:
         raise Unsuitable("this is an HDR video, and the film looks are made for standard video")
 
