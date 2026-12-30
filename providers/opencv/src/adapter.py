@@ -129,6 +129,20 @@ def global_motion_report(path, settings, out_dir):
     return {"motion": {"path": out, "format": "json", "props": {"measured": data["measured"]}}}
 
 
+def temporal_glitches(path, settings, out_dir):
+    if os.path.dirname(__file__) not in sys.path:
+        sys.path.insert(0, os.path.dirname(__file__))
+    import surface
+    import temporal_glitches as glitches
+    try:
+        return glitches.analyze(path, settings, out_dir)
+    except surface.DecodeError as exc:
+        raise ProviderError("input.unreadable", str(exc), "check the source video or export it again") from exc
+    except glitches.Unsuitable as exc:
+        raise ProviderError("input.unsuitable", str(exc),
+                            "use a video of 2 frames to 10 minutes; cut a longer one into parts first") from exc
+
+
 def preview(path, settings, out_dir):
     # The isolated protocol process does not include the adapter's directory on sys.path.
     if os.path.dirname(__file__) not in sys.path:
@@ -250,6 +264,7 @@ HANDLERS = {"image.adjust.brighten-faces": ("image", brighten_faces),
             "image.composite.merge-exposures": ("image", merge_exposures),
             "image.composite.panorama": ("image", stitch_panorama),
             "video.analyze.global-motion": ("video", global_motion_report),
+            "video.analyze.temporal-glitches": ("video", temporal_glitches),
             "video.analyze.track-faces": ("video", track_faces),
             "video.composite.replace-surface": ("video", replace_surface),
             "video.generate.blocking": ("plan", preview),
