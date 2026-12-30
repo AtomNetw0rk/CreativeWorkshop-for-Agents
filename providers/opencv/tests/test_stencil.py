@@ -78,6 +78,19 @@ class Stencil(unittest.TestCase):
         first = self.run_on(ring(), width=60)[0]["stencil.svg"]
         self.assertEqual(first, self.run_on(ring(), width=60)[0]["stencil.svg"])
 
+    def test_float_scans_keep_the_same_cut_lines(self):
+        for low, high in ((0.1, 0.9), (1000.0, 10000.0)):
+            with self.subTest(low=low, high=high):
+                path = os.path.join(self.dir, "scan.tif")
+                self.assertTrue(cv2.imwrite(path, np.where(ring() > 0, high, low).astype(np.float32)))
+                actual, _ = stencil._ink(path, "dark")
+                np.testing.assert_array_equal(actual, ring())
+        scan = ring().astype(np.float32)
+        scan[0, 0] = np.nan
+        self.assertTrue(cv2.imwrite(path, scan))
+        with self.assertRaisesRegex(ValueError, "finite"):
+            stencil._ink(path, "dark")
+
     def test_flat_picture_is_refused(self):
         with self.assertRaises(ValueError):
             self.run_on(np.full((50, 50), 255, np.uint8))

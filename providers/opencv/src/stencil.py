@@ -22,6 +22,13 @@ def _ink(path, cut):
         raise ValueError("no picture could be read from this file")
     if picture.dtype == np.uint16:
         picture = (picture >> 8).astype(np.uint8)
+    elif picture.dtype != np.uint8:
+        if picture.ndim != 2:
+            raise ValueError("save a colour picture as an 8-bit or 16-bit image first")
+        if not np.isfinite(picture).all():
+            raise ValueError("the picture contains non-finite grey values")
+        # The threshold depends on contrast. A direct conversion would wrap or truncate the samples.
+        picture = cv2.normalize(picture, None, 0, WHITE, cv2.NORM_MINMAX, dtype=cv2.CV_8U)
     alpha = None
     if picture.ndim == 3 and picture.shape[2] == 4:
         alpha, picture = picture[:, :, 3], picture[:, :, :3]
