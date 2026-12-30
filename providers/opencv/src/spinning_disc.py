@@ -35,7 +35,7 @@ def _frames(path, settings, count):
             while position <= index:
                 ok, read = capture.read()
                 if not ok:
-                    break
+                    raise ValueError(f"could not read frame {position + 1} of the video")
                 frame, position = read, position + 1
             if frame is None:
                 raise ValueError("no picture could be read from the video")

@@ -3,6 +3,7 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import cv2
 import numpy as np
@@ -35,6 +36,15 @@ class SpinningDisc(unittest.TestCase):
                 for a in np.arange(8) * np.pi / 4]
         self.assertEqual(reds, sorted(reds))
         self.assertGreater(reds[-1] - reds[0], 150)
+
+    def test_short_decode_does_not_repeat_the_last_picture(self):
+        with patch.object(cv2, "VideoCapture") as capture:
+            video = capture.return_value
+            video.get.side_effect = lambda key: 12 if key == cv2.CAP_PROP_FPS else 8
+            video.read.side_effect = [(True, np.zeros((4, 4, 3), np.uint8))] + [(False, None)] * 7
+            with self.assertRaisesRegex(ValueError, "frame"):
+                spinning_disc._frames("short.avi", {}, 8)
+            video.release.assert_called_once()
 
     def test_print_size_is_stated(self):
         out = spinning_disc.make(self.video(), {}, self.dir)["image"]
