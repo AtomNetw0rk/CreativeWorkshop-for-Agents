@@ -16,12 +16,15 @@ import soundfile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))      # tools run isolated: name our own folder
 import beat_edit  # noqa: E402
 import declip  # noqa: E402
+import de_ess  # noqa: E402
 import dynamic_range  # noqa: E402
 import chords  # noqa: E402
 import fit_music  # noqa: E402
 import loop  # noqa: E402
+import match_room  # noqa: E402
 import melody_drums  # noqa: E402
 import mic_sync  # noqa: E402
+import mix_mics  # noqa: E402
 import multicam  # noqa: E402
 import segments  # noqa: E402
 
@@ -236,6 +239,10 @@ def analyze_segments(inp, s, out_dir):
     y, sr = _load(inp, out_dir)
     return segments.analyze(y, sr, s, out_dir)
 
+def match_room_sound(inputs, s, out_dir):
+    return match_room.deliver(inputs, s or {}, out_dir, _read)
+
+
 HANDLERS = {
     "audio.analyze.beats": analyze_beats,
     "audio.analyze.tempo": analyze_tempo,
@@ -247,16 +254,20 @@ HANDLERS = {
     "audio.edit.fit-length": fit_music.fit,
     "audio.restore.declip": restore_declip,
     "audio.edit.loop": loop.make,
+    "audio.restore.de-ess": de_ess.soften,
     "audio.separate.melody-drums": separate_melody_drums,
 }
+RECORDINGS_HANDLERS = {"audio.mix.microphones": mix_mics.mix}
 VIDEO_HANDLERS = {"video.audio.sync": mic_sync.sync}
-ARCHIVE_HANDLERS = {"video.timeline.multicam": multicam.invoke}
+ARCHIVE_HANDLERS = {"video.timeline.multicam": multicam.invoke, "audio.mix.match-room": match_room_sound}
 
 
 def invoke(params):
     cap = params["capability"].split("@")[0]
     if cap in ARCHIVE_HANDLERS:
         return {"outputs": ARCHIVE_HANDLERS[cap](params["inputs"], params["settings"], params["output_dir"])}
+    if cap in RECORDINGS_HANDLERS:
+        return {"outputs": RECORDINGS_HANDLERS[cap](params["inputs"]["recordings"]["path"], params["settings"], params["output_dir"])}
     if cap in VIDEO_HANDLERS:
         inputs = params["inputs"]
         return {"outputs": VIDEO_HANDLERS[cap](inputs["video"]["path"], inputs["audio"]["path"],
@@ -271,7 +282,7 @@ def invoke(params):
 
 def describe(_params):
     return {"provider": PROVIDER, "upstream_version": librosa.__version__,
-            "bindings": [f"{k}@1" for k in (*HANDLERS, *VIDEO_HANDLERS, *ARCHIVE_HANDLERS, "video.timeline.beat-edit")]}
+            "bindings": [f"{k}@1" for k in (*HANDLERS, *RECORDINGS_HANDLERS, *VIDEO_HANDLERS, *ARCHIVE_HANDLERS, "video.timeline.beat-edit")]}
 
 
 METHODS = {"describe": describe, "invoke": invoke}
@@ -295,7 +306,7 @@ def main():
                 resp = _error(rid, "protocol.unknown-method", f"unknown method {req.get('method')!r}", "use describe or invoke")
             else:
                 resp = {"jsonrpc": "2.0", "id": rid, "result": method(req.get("params") or {})}
-        except (mic_sync.Stop, fit_music.Stop, declip.Stop) as exc:
+        except (mic_sync.Stop, fit_music.Stop, declip.Stop, match_room.Stop) as exc:
             resp = _error(rid, exc.code, str(exc), exc.fix)
         except LookupError as exc:
             resp = _error(rid, "provider.unsupported", f"librosa does not implement {exc}", "check machine.yaml bindings")
