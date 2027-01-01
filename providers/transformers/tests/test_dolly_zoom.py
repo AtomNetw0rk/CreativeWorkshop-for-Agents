@@ -94,3 +94,9 @@ class DollyTests(unittest.TestCase):
             frames = list(focus_video.Clip(output["path"]))
             self.assertEqual(len(frames), 4)
             self.assertGreater(np.abs(frames[0].astype(int) - frames[-1]).mean(), 1)
+            subjects = [(frame[..., 0] > 160) & (frame[..., 1] < 100) for frame in frames]
+            for found in subjects:          # the subject keeps its place and size in the finished file
+                self.assertAlmostEqual(found.sum() / subjects[0].sum(), 1, delta=.005)
+                rows, columns = np.nonzero(found)
+                for edge, wanted in zip((rows.min(), rows.max(), columns.min(), columns.max()), (30, 169, 125, 194)):
+                    self.assertAlmostEqual(edge, wanted, delta=1)
