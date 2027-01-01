@@ -248,20 +248,28 @@ def rank(rows, priorities):
             left_out.append({"measure": name, "not_measured_in": missing})
     total = sum(3 if name in priorities else 1 for name in used)
     for row in rows:
-        row["scores"], row["reasons"], points = {}, [], 0.0
+        row["scores"], row["reasons"], points, most, closest = {}, [], 0.0, 0.0, None
         for name in used:
             gap, complaint = MEASURES[name]
             values = [other["measures"][name] for other in rows]
             best = max(values) if name == "sharpness" else min(values)
             loss = abs(row["measures"][name] - best) / max(gap, max(values) - min(values))
             row["scores"][name] = round(100 * (1 - loss))
-            points += (1 - loss) * (3 if name in priorities else 1)
+            weight = 3 if name in priorities else 1
+            points += (1 - loss) * weight
+            reason = f"{complaint} ({row['measures'][name]:g} against {best:g})"
             if loss >= 0.25:
-                row["reasons"].append(f"{complaint} ({row['measures'][name]:g} against {best:g})")
+                row["reasons"].append(reason)
+            if loss * weight > most:
+                most, closest = loss * weight, reason
         row["score"] = round(100 * points / total)
+        row["closest"] = closest
     rows.sort(key=lambda row: (-row["score"], row["take"]))
     for i, row in enumerate(rows):
         row["rank"] = rows[i - 1]["rank"] if i and rows[i - 1]["score"] == row["score"] else i + 1
+        closest = row.pop("closest")
+        if row["rank"] > 1 and not row["reasons"] and closest:
+            row["reasons"].append(closest)                  # a close call is explained by its largest difference
     return used, left_out
 
 

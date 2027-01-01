@@ -129,6 +129,20 @@ class CompareTakes(unittest.TestCase):
         self.assertEqual(report["best"], ["a.mkv", "b.mkv"])
         self.assertEqual([row["rank"] for row in report["ranking"]], [1, 1, 3])
 
+    def test_a_close_call_is_explained_by_its_largest_difference(self):
+        even = {name: 1.0 for name in takes.MEASURES}
+        def ranked(priorities=(), **worse):
+            rows = [{"take": "b.mkv", "measures": even | {"glitches": 0.0} | worse},
+                    {"take": "a.mkv", "measures": even | {"glitches": 0.0}}]
+            takes.rank(rows, priorities)
+            return rows
+        first, second = ranked(glitches=0.1)                # one fault in ten seconds
+        self.assertEqual((first["take"], first["rank"], first["reasons"]), ("a.mkv", 1, []))
+        self.assertEqual((second["rank"], second["score"], second["scores"]["glitches"]), (2, 99, 90))
+        self.assertEqual(second["reasons"], [takes.MEASURES["glitches"][1] + " (0.1 against 0)"])
+        self.assertEqual([(row["rank"], row["reasons"]) for row in ranked()], [(1, []), (1, [])])
+        self.assertTrue(all("closest" not in row for row in (first, second)))
+
     def test_contrast_is_not_sharpness_and_a_pan_is_not_shake(self):
         plain, _ = takes.measure(self.takes["clean"])
         strong, _ = takes.measure(save(self.dir, "strong.mkv", shot(contrast=1.5)))
