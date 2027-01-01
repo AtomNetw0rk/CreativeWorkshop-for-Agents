@@ -22,7 +22,8 @@ Every part has its own setting, and 0 turns it off:
 
 - `--grain` and `--grain-size`: grain that changes in every frame. It is
   strongest in the darker middle tones and absent from pure black and white.
-- `--glow`: a red edge around windows, lamps, and the sun.
+- `--glow`: a red edge around windows, lamps, and the sun. It only falls outside
+  the bright place, so an evenly bright wall or sky keeps its colour.
 - `--gate-movement`: the picture wanders slightly. It is enlarged by at most two
   percent to hide the edges.
 - `--dust`: specks and hairs, off unless you ask.

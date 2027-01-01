@@ -84,6 +84,11 @@ class FilmStock(unittest.TestCase):
         self.assertGreater(red, 3 * blue)
         self.assertFalse(change[:, 420:].any())
 
+    def test_glow_leaves_an_even_bright_wall_alone(self):
+        for level in (0, 120, 200, 231, 255):
+            with self.subTest(level=level):
+                np.testing.assert_array_equal(film(glow=2).develop(flat(level), 0), flat(level))
+
     def test_the_gate_moves_the_picture_a_little_without_bare_edges(self):
         shot = film((640, 360), gate_movement=3)
         picture = flat(120, (640, 360))

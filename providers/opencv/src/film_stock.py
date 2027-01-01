@@ -94,7 +94,7 @@ class Film:
         bright = np.clip((small @ np.float32([0.0722, 0.7152, 0.2126]) - GLOW_FROM) / (1 - GLOW_FROM), 0, 1)
         spread = cv2.GaussianBlur(bright, (0, 0), max(0.6, 5 * self.unit)) * 0.65
         spread += cv2.GaussianBlur(bright, (0, 0), max(1.2, 16 * self.unit)) * 0.35
-        spread = np.maximum(spread - 0.5 * bright, 0)           # around the bright place, not on it
+        spread = np.maximum(spread - bright, 0)                 # around the bright place, not on it
         halo = cv2.resize(spread, (width, height), interpolation=cv2.INTER_LINEAR)[..., None]
         return light + (0.55 * self.settings["glow"]) * halo * GLOW
 
