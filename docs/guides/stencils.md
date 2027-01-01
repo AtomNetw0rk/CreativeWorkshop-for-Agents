@@ -18,6 +18,8 @@ or print it at 100 percent and cut by hand. The black rectangle is the edge of t
 
 ## Limits
 
+- `width` is the width of the picture as you see it, so a phone photo is turned upright first. The height follows from
+  it; a sheet longer than 6 metres is refused.
 - One colour. For several colours, make one stencil per colour from separate pictures.
 - Photos are split into two tones at one level, so even lighting and a plain background work best.
 - Bridges are straight and placed by shortest distance, not by taste: check the preview.

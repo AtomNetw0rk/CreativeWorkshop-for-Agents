@@ -6,20 +6,65 @@ so each such island gets straight strips to the nearest sheet, spread around it.
 import json
 import math
 import os
+import struct
 import zipfile
 
 PIXELS_PER_MM = 8          # the working raster; 0.125 mm is finer than a knife or a hobby cutter follows
-LONGEST = 6000             # pixels, which keeps a two metre stencil within memory
+LONGEST = 6000             # pixels on the longer side of the sheet, which keeps a two metre stencil within memory
+COARSEST = 1               # pixels per millimetre; below this, bridges and small holes cannot be drawn
 WHITE = 255
+
+
+def _turn(data):
+    """How a PNG or WebP says it must be turned to stand upright: 1 to 8 as in Exif, 1 where it says nothing."""
+    try:
+        if data[:8] == b"\x89PNG\r\n\x1a\n":
+            at, head, name, order, pad = 8, 8, slice(4, 8), ">I", 4            # length, name, body, checksum
+        elif data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+            at, head, name, order, pad = 12, 8, slice(0, 4), "<I", 0           # name, length, body
+        else:
+            return 1
+        while at + head <= len(data):
+            length = struct.unpack_from(order, data, at + (0 if pad else 4))[0]
+            if data[at:at + head][name].lower() == b"exif":
+                note = data[at + head:at + head + length].removeprefix(b"Exif\0\0")
+                end = "<" if note[:2] == b"II" else ">"
+                first = struct.unpack_from(end + "I", note, 4)[0]
+                for n in range(struct.unpack_from(end + "H", note, first)[0]):
+                    tag, _, _, value = struct.unpack_from(end + "HHIH", note, first + 2 + 12 * n)
+                    if tag == 0x0112:
+                        return value if 1 <= value <= 8 else 1
+                return 1
+            at += head + length + (pad or length % 2)
+    except struct.error:
+        pass                                                # a damaged note is no note
+    return 1
+
+
+def _upright(picture, turn):
+    """The picture as it is meant to be seen, for each of the eight turns that Exif knows."""
+    if turn >= 5:
+        picture = picture.swapaxes(0, 1)
+    if turn in (3, 4, 7, 8):
+        picture = picture[::-1]
+    if turn in (2, 3, 6, 7):
+        picture = picture[:, ::-1]
+    return picture.copy()
 
 
 def _ink(path, cut):
     """The picture's grey levels and where it counts as something: transparent pixels are never cut."""
     import cv2
     import numpy as np
-    picture = cv2.imdecode(np.fromfile(path, np.uint8), cv2.IMREAD_UNCHANGED)
+    data = np.fromfile(path, np.uint8)
+    picture = cv2.imdecode(data, cv2.IMREAD_UNCHANGED) if len(data) else None
     if picture is None:
         raise ValueError("no picture could be read from this file")
+    # Reading with transparency leaves the picture as it was stored, so a phone photo would lie on its side.
+    if picture.ndim == 3 and picture.shape[2] == 4:
+        picture = _upright(picture, _turn(data.tobytes()))
+    else:
+        picture = cv2.imdecode(data, cv2.IMREAD_ANYDEPTH | cv2.IMREAD_ANYCOLOR)
     if picture.dtype == np.uint16:
         picture = (picture >> 8).astype(np.uint8)
     elif picture.dtype != np.uint8:
@@ -39,15 +84,11 @@ def _ink(path, cut):
     return grey, solid
 
 
-def holes(path, width_px, cut):
+def holes(grey, solid, width_px, cut):
     """The mask of what to cut away (True), `width_px` wide."""
     import cv2
     import numpy as np
-    grey, solid = _ink(path, cut)
-    height_px = max(1, round(grey.shape[0] * width_px / grey.shape[1]))
-    if max(width_px, height_px) > LONGEST:
-        raise ValueError("the stencil is too large to work out; lower the width")
-    size = (width_px, height_px)
+    size = (width_px, max(1, round(grey.shape[0] * width_px / grey.shape[1])))
     how = cv2.INTER_AREA if width_px < grey.shape[1] else cv2.INTER_CUBIC
     grey = cv2.resize(grey, size, interpolation=how)
     solid = cv2.resize(solid.astype(np.uint8) * WHITE, size, interpolation=cv2.INTER_LINEAR) >= 128
@@ -159,8 +200,12 @@ def convert_stencil(path, settings, out_dir):
     margin = float(settings.get("margin", 20))
     bridge = float(settings.get("bridge", 2.5))
     cut = settings.get("cut", "dark")
-    scale = min(PIXELS_PER_MM, LONGEST / (width + 2 * margin))
-    art = holes(path, max(1, round(width * scale)), cut)
+    grey, solid = _ink(path, cut)
+    height = width * grey.shape[0] / grey.shape[1]
+    scale = min(PIXELS_PER_MM, LONGEST / (max(width, height) + 2 * margin))
+    if scale < COARSEST:
+        raise ValueError(f"the sheet would be {(height + 2 * margin) / 1000:.1f} metres high; lower the width")
+    art = holes(grey, solid, max(1, round(width * scale)), cut)
     edge = max(2, round(margin * scale))
     mask = np.zeros((art.shape[0] + 2 * edge, art.shape[1] + 2 * edge), bool)
     mask[edge:-edge, edge:-edge] = art

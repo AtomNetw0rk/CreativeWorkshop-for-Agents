@@ -2,10 +2,12 @@
 import io
 import json
 import os
+import struct
 import sys
 import tempfile
 import unittest
 import zipfile
+import zlib
 
 import cv2
 import numpy as np
@@ -20,6 +22,20 @@ def ring():
     cv2.circle(picture, (100, 100), 70, 0, -1)
     cv2.circle(picture, (100, 100), 35, 255, -1)
     return picture
+
+
+def noted(picture, turn, kind):
+    """The bytes of a picture file with a note that says how to turn it."""
+    note = b"II*\0" + struct.pack("<IHHHIHHI", 8, 1, 0x0112, 3, 1, turn, 0, 0)
+    data = cv2.imencode(kind, picture, [cv2.IMWRITE_JPEG_QUALITY, 100] if kind == ".jpg" else [])[1].tobytes()
+    if kind == ".jpg":
+        note = b"Exif\0\0" + note
+        return data[:2] + b"\xff\xe1" + struct.pack(">H", len(note) + 2) + note + data[2:]
+    if kind == ".png":
+        chunk = struct.pack(">I", len(note)) + b"eXIf" + note + struct.pack(">I", zlib.crc32(b"eXIf" + note))
+        return data[:33] + chunk + data[33:]
+    body = data[12:] + b"EXIF" + struct.pack("<I", len(note)) + note
+    return b"RIFF" + struct.pack("<I", len(body) + 4) + b"WEBP" + body
 
 
 class Stencil(unittest.TestCase):
@@ -90,6 +106,36 @@ class Stencil(unittest.TestCase):
         self.assertTrue(cv2.imwrite(path, scan))
         with self.assertRaisesRegex(ValueError, "finite"):
             stencil._ink(path, "dark")
+
+    def test_a_picture_stored_on_its_side_is_cut_upright(self):
+        stored = np.full((80, 120), 255, np.uint8)
+        stored[8:24, 8:56] = 0                              # a bar near one corner tells all eight turns apart
+        clear = np.zeros((80, 120, 4), np.uint8)            # all black, so only the transparency holds the bar
+        clear[..., 3] = 255 - stored
+        turns = [stored, stored[:, ::-1], stored[::-1, ::-1], stored[::-1], stored.T, np.rot90(stored, -1),
+                 stored[::-1, ::-1].T, np.rot90(stored)]
+        for kind, picture in ((".jpg", stored), (".png", stored), (".png", clear), (".webp", clear)):
+            for turn, upright in enumerate(turns, 1):
+                with self.subTest(kind=kind, turn=turn, clear=picture is clear):
+                    path = os.path.join(self.dir, "turned" + kind)
+                    with open(path, "wb") as f:
+                        f.write(noted(picture, turn, kind))
+                    grey, solid = stencil._ink(path, "dark")
+                    np.testing.assert_array_equal(grey < 128, upright < 128)
+                    if picture is clear:
+                        np.testing.assert_array_equal(solid, upright < 128)
+
+    def test_a_tall_picture_gets_the_width_that_was_asked_for(self):
+        picture = np.full((120, 80), 255, np.uint8)
+        picture[30:90, 20:60] = 0
+        for width, margin in ((600, 20), (600, 100), (2000, 100)):
+            with self.subTest(width=width, margin=margin):
+                _, preview, report = self.run_on(picture, width=width, margin=margin)
+                for found, wanted in zip(report["sheet_mm"], (width + 2 * margin, 1.5 * width + 2 * margin)):
+                    self.assertAlmostEqual(found, wanted, delta=1)
+                self.assertLessEqual(max(preview.shape), stencil.LONGEST + 2)
+        with self.assertRaisesRegex(ValueError, "metres high; lower the width"):
+            self.run_on(np.tile(picture, (4, 1)), width=2000)
 
     def test_flat_picture_is_refused(self):
         with self.assertRaises(ValueError):
