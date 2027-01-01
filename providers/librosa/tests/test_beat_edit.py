@@ -154,6 +154,16 @@ class BeatEditTests(unittest.TestCase):
         _, report = self.edit(clicks(20, 170), pace="fast", beats_per_cut=1, shortest_shot=0.6)
         self.assertGreaterEqual(min(c["end"] - c["start"] for c in report["cuts"]), 0.6 - 1e-3)
 
+    def test_cuts_as_far_apart_as_the_shortest_shot_are_all_made(self):
+        """0.4 seconds are 9.6 frames at 24 fps, so the shots take turns at 10 and 9 frames and none is left out."""
+        for fps, wanted in ((24, [10, 9, 10, 9, 10]), (25, [10] * 5), (30, [12] * 5)):
+            with self.subTest(fps=fps):
+                video(f"{self.shared}/even{fps}.mp4", seconds=9, fps=fps)
+                pack = self.pack(f"even{fps}.zip", {"a.mp4": f"even{fps}.mp4"})
+                _, report = self.edit(clicks(10, 120), pack, seconds_per_cut=0.4, length=2)
+                starts = [round(cut["start"] * fps) for cut in report["cuts"]] + [2 * fps]
+                self.assertEqual(np.diff(starts).tolist(), wanted)
+
     def test_the_moving_part_of_a_clip_is_used_and_nothing_twice(self):
         path, report = self.edit(clicks(13, 120), beats_per_cut=4, length=8)
         for cut in report["cuts"]:

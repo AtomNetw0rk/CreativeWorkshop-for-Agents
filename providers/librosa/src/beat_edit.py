@@ -184,10 +184,14 @@ def plan(marks, strong, bar, clips, total, fps, s, tight=False):
     """Shots as rows of the cut list, until `total` frames are filled or the footage ends."""
     footage, cuts, frame, at, last = Footage(clips), [], 0, -1, None
     frames = [round(Fraction(float(t)) * fps) for t in marks]
-    shortest = math.ceil(Fraction(str(s.get("shortest_shot", 0.4))) * fps)
+    # Length is judged between the marks themselves. Judged between frames, half of the cuts that are exactly the shortest
+    # shot apart would be dropped, because the nearest frame is now a little earlier and now a little later.
+    shortest = float(s.get("shortest_shot", 0.4))
+    last_cut = total - math.ceil(Fraction(str(shortest)) * fps) + 1     # the last shot may miss part of a frame too
     while frame < total:
         beats = _beats_for(max(at, 0), strong, bar, s) if at >= 0 or bar is None else 1
-        ends = [n for n in range(at + 1, len(frames)) if frames[n] - frame >= shortest and total - frames[n] >= shortest]
+        here = float(marks[at]) if at >= 0 else 0.0
+        ends = [n for n in range(at + 1, len(frames)) if marks[n] - here >= shortest - 1e-6 and frame < frames[n] <= last_cut]
         ends = [n for n in ends if n >= at + beats][:1] + [n for n in ends if n < at + beats][::-1]
         options = [(frames[n], n) for n in ends] or [(total, len(frames))]
         for end, mark in options:                                   # a shorter shot where no clip is long enough

@@ -12,7 +12,7 @@ settings:
   pace:            { type: string, enum: [calm, normal, fast], default: normal, description: "beats per shot in quiet, middle and strong music: calm is 16, 8 and 4, normal 8, 4 and 2, fast 4, 2 and 1" }
   beats_per_cut:   { type: integer, minimum: 0, maximum: 32, default: 0, description: "the same number of beats for every shot; 0 follows the pace" }
   seconds_per_cut: { type: number, minimum: 0, maximum: 60, default: 0, description: "cut at fixed times and not on beats, for music without a steady beat; 0 cuts on beats" }
-  shortest_shot:   { type: number, minimum: 0.1, maximum: 10, default: 0.4, description: "seconds that every shot lasts at least" }
+  shortest_shot:   { type: number, minimum: 0.1, maximum: 10, default: 0.4, description: "seconds that every shot lasts at least, before its ends move to the nearest frame" }
   order:           { type: string, enum: [given, energy], default: given, description: "given takes the clips by name; energy gives the clips that move most to the strongest music" }
   length:          { type: number, minimum: 0, maximum: 900, default: 0, description: "seconds of video; 0 goes on until the music or the clips end" }
   start_at:        { type: number, minimum: 0, maximum: 900, default: 0, description: "second of the song at which the video begins" }

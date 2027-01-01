@@ -11,6 +11,8 @@ bin/cw run video.timeline.beat-edit clips.zip --audio song.mp3 --edit edit/cuts.
 
 - `--pace` sets the beats per shot in quiet, middle and strong music: `calm` is 16, 8 and 4, `normal` 8, 4 and 2, `fast`
   4, 2 and 1. `--beats-per-cut 4` uses the same number everywhere. No shot is shorter than `--shortest-shot` (0.4 s).
+  That is judged on the beats or fixed times themselves. Every cut then moves to the nearest frame, so a shot can miss part
+  of a frame: `--seconds-per-cut 0.4` at 24 frames per second gives shots of 10 and 9 frames in turn.
 - `--order given` takes the clips by name, so number them. `energy` gives the clips that move most to the strongest music.
 - Nothing is shown twice, no clip follows itself while another is left, and no shot runs over a cut that is already inside
   a clip. When the clips do not fill the length asked for, the work stops and the message says how far they go.
