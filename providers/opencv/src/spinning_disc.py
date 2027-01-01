@@ -1,6 +1,7 @@
 """Spinning disc (phenakistoscope): one picture per sector, each turned to face the centre.
 
-Spun clockwise and seen through the slits, or filmed with a camera, the sectors pass in order.
+The sectors pass in order when the disc is spun counterclockwise as seen from its printed side, which is clockwise for
+someone behind it who looks through the slits into a mirror.
 """
 import math
 import os

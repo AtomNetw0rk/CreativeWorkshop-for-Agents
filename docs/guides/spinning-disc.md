@@ -7,7 +7,9 @@ bin/cw run video.convert.spinning-disc wave.mp4 -o disc.png --set length=1.5
 ```
 
 Print at actual size, glue it to card, cut out the disc and the slits, and push a pin through the middle.
-Hold the printed side to a mirror, spin it clockwise and look through the slits.
+Stand behind the disc with its printed side facing a mirror, spin it clockwise as you see it, and look through the slits
+at the mirror. To film the printed side directly, spin it counterclockwise as the camera sees it. The other way round,
+the movement plays backward.
 
 ## Settings worth knowing
 
