@@ -72,6 +72,14 @@ class DayForNight(unittest.TestCase):
         for time in dfn.TIMES:
             np.testing.assert_array_equal(at_night(picture, time, 0, "0.5,0.7"), picture)
 
+    def test_a_little_strength_is_a_little_change_in_the_sky_too(self):
+        for sky in SKY:
+            picture, _ = street(sky)
+            for time in dfn.TIMES:
+                with self.subTest(sky=sky, time=time):
+                    change = np.abs(at_night(picture, time, .01).astype(int) - picture)
+                    self.assertLessEqual(change.max(), 9)           # the edge of the sky included
+
     def test_ground_and_sky_come_to_the_level_of_each_time(self):
         picture, above = street()
         inside = cv2.erode(above.astype(np.uint8), np.ones((13, 13))) > 0, cv2.dilate(above.astype(np.uint8), np.ones((13, 13))) == 0

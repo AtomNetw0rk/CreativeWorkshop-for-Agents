@@ -128,10 +128,15 @@ class Night:
         index = SHOWN[(cv2.sqrt(seen) * 4095).astype(np.uint16)].astype(np.uint8)
         night = cv2.transform(light, self.eyes) * self.ground[index][..., None]
         if self.sky is not None and sky is not None:
+            share, whole = sky[..., None], light
             if front is not None:
-                seen = cv2.transform(LIGHT[picture], ROD[None])
-            above = (seen * self.sky)[..., None] * self.sky_tint
-            night += sky[..., None] * (above - night)
+                whole = LIGHT[picture]
+                seen = cv2.transform(whole, ROD[None])
+            # The sky gives up its own colour as gradually as it gets dark, so a little strength is a little change.
+            above = (whole + self.strength * (seen[..., None] - whole)) * self.sky * self.sky_tint
+            night += share * (above - night)
+            if front is not None and self.strength < 1:     # so does the sky light that was taken out of the edges
+                night += (1 - self.strength) * self.sky * (1 - share) * (whole - light)
         if self.lamps:
             self.shine(i, night, light, sky)
         shown = SHOWN[(cv2.sqrt(np.clip(night, 0, 1)) * 4095).astype(np.uint16)]
