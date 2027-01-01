@@ -210,11 +210,17 @@ class Survey:
         return found
 
 
+def beyond(points, seconds, fps):
+    last = int(max(0, seconds - 1 / fps) * 1000 + 1e-6) / 1000         # rounded down, so that it can be used as it is
+    return ValueError(f"point {len(points)} is at {points[-1][0]:g} s, but the video ends at {seconds:.2f} s; "
+                      f"its last frame is at {last:.3f} s")
+
+
 def plan(survey, points, fps, pull, ease):
     """The nearness that is sharp in every frame."""
     at = [round(t * fps) for t, _, _ in points]
     if at[-1] >= survey.count:
-        raise ValueError(f"point {len(points)} is at {points[-1][0]:g} s, but the video ends at {survey.count / fps:.2f} s")
+        raise beyond(points, survey.count / fps, fps)
     if len(set(at)) < len(at):
         raise ValueError("two points fall on the same frame")
     starts = [0] + [max(at[i - 1], round((points[i][0] - pull) * fps)) for i in range(1, len(at))]
@@ -382,7 +388,7 @@ def run(path, settings, out_dir, nearness):
     if clip.stated and clip.stated > LONGEST + 1:
         raise ValueError(f"this video is longer than {LONGEST} seconds; trim it to one shot first")
     if clip.stated and points[-1][0] > clip.stated + .1:
-        raise ValueError(f"point {len(points)} is at {points[-1][0]:g} s, but the video ends at {clip.stated:.2f} s")
+        raise beyond(points, clip.stated, clip.fps)
     if max(clip.size) > LARGEST:
         raise ValueError(f"this video is {clip.size[0]}x{clip.size[1]}; make its long side {LARGEST} pixels or less first")
     workers = max(1, min(WORKERS, 10_000_000 // (clip.size[0] * clip.size[1])))         # large frames need the memory

@@ -207,8 +207,8 @@ class RackFocus(unittest.TestCase):
     def test_what_cannot_work_is_refused(self):
         source = film(self.folder, [scene()] * 12)
         for points, kind, note in (("0,0.23,0.5 0.5,0.3,0.6", rack_focus.Unsuitable, "almost equally far"),
-                                   ("0,0.5,0.5 0.99,0.2,0.5", ValueError, "video ends at 1.00 s"),
-                                   ("5,0.5,0.5", ValueError, "video ends at 1.00 s"),
+                                   ("0,0.5,0.5 0.99,0.2,0.5", ValueError, "ends at 1.00 s; its last frame is at 0.916 s"),
+                                   ("5,0.5,0.5", ValueError, "ends at 1.00 s; its last frame is at 0.916 s"),
                                    ("0,0.5,0.5 0.01,0.2,0.5", ValueError, "same frame")):
             with self.subTest(points=points), self.assertRaisesRegex(kind, note):
                 self.run_it(source, points=points)

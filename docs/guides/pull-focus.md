@@ -28,6 +28,9 @@ preview first when the wrong thing is sharp.
 ## Limits
 
 - One shot at a time, up to 60 seconds. A cut stops the run and names its second.
+- Each point moves to the nearest frame, and that frame must exist. The last one
+  begins a little before the video ends: at 1.917 s in two seconds of 12 frames
+  per second. A point too close to the end is refused with that time.
 - Points must be on things at clearly different distances.
 - Nearness is estimated from the picture. Glass, mirrors, smoke and loose hair can
   be judged wrong, and paintings and screens can be read as real depth.
