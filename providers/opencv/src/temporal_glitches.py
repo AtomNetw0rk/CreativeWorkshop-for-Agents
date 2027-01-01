@@ -202,7 +202,7 @@ class Search:
                 continue
             box = left, top, left + width, top + height
             own = float(np.where(places, step.strength, 0).sum())
-            if self._usual(box) > self.sudden * own:
+            if self._usual(box, step, places, own) > self.sudden * own:
                 continue
             if self._uncovered(step, places, box):
                 continue
@@ -225,7 +225,7 @@ class Search:
                 most = max(most, float(np.percentile(np.linalg.norm(near - np.median(near, axis=0), axis=1), 90)))
         return thick < 1.25 * most + TILE
 
-    def _usual(self, box):
+    def _usual(self, box, step, places, own):
         """How much of the same goes on around this place in the steps before and after."""
         most = 0.0
         for way in (-1, 1):
@@ -240,9 +240,13 @@ class Search:
                 left, top = (max(0, int(box[k] - margin[k])) for k in (0, 1))
                 right, bottom = (math.ceil(box[k + 2] + margin[k]) for k in (0, 1))
                 part = strength[top:bottom, left:right]
-                seen.append(float(part[part > 1].sum()))
+                seen.append((float(part[part > 1].sum()), self.steps[i]))
+            if len(seen) < AROUND:
+                # Near an end or a cut there are too few steps to outvote the other half of a flash, so it is left out.
+                seen = [(much, other) for much, other in seen if much <= self.sudden * own or not self._same(
+                    *((other.before, step.after) if way < 0 else (step.before, other.after)), places)]
             if seen:
-                most = max(most, float(np.median(seen)))
+                most = max(most, float(np.median([much for much, _ in seen])))
         return most
 
     def _kind(self, step, places):
@@ -259,6 +263,13 @@ class Search:
             return "changes"
         return "appears" if apart[1] > apart[0] else "vanishes"
 
+    def _same(self, before, after, places):
+        """Is there at these places again what was there before?"""
+        now = tiles(cv2.min(outside(before, after), outside(after, before)))
+        grey = [cv2.cvtColor(picture, cv2.COLOR_BGR2GRAY) for picture in (before, after)]
+        now = np.minimum(now, tiles(outside(after, along(before, self.flow.calc(*grey[::-1], None)))))
+        return float((now[places] > self.level).mean()) < 0.3
+
     def _note(self, finding, step):
         """Join a change with the one that undoes it a few frames later."""
         self.open = [pair for pair in self.open if finding.first - pair[0].first <= BRIEF]
@@ -267,10 +278,7 @@ class Search:
             if shared < 0.5 * min(finding.area, other.area):
                 continue
             places = finding.places | other.places
-            now = tiles(cv2.min(outside(before, step.after), outside(step.after, before)))
-            grey = [cv2.cvtColor(picture, cv2.COLOR_BGR2GRAY) for picture in (before, step.after)]
-            now = np.minimum(now, tiles(outside(step.after, along(before, self.flow.calc(*grey[::-1], None)))))
-            if float((now[places] > self.level).mean()) < 0.3:
+            if self._same(before, step.after, places):
                 other.last, other.places, other.stays = finding.first - 1, places, False
                 other.kind = "jump" if "jump" in (other.kind, finding.kind) else "flash"
                 other.box = tuple(f(a, b) for f, a, b in zip((min, min, max, max), other.box, finding.box))

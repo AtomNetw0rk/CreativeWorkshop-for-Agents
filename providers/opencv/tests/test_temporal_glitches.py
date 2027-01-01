@@ -102,6 +102,22 @@ class TemporalGlitches(unittest.TestCase):
         self.one(patch(COUNT - 1), ["appears"], first=COUNT - 1)
         self.one(patch(0, 0), ["vanishes"], first=1)
 
+    def test_a_flash_next_to_either_end_is_still_a_flash(self):
+        for first, last in ((1, 1), (2, 2), (1, 2), (1, 3), (17, 17), (18, 18), (17, 18), (16, 18)):
+            with self.subTest(first=first, last=last):
+                self.assertFalse(self.one(patch(first, last), ["flash"], first=first, last=last).stays)
+
+    def test_a_flash_next_to_a_cut_is_still_a_flash(self):
+        for first in (BREAK + 1, BREAK - 2):
+            with self.subTest(first=first):
+                flash = patch(first, first)
+
+                def change(picture, number, shift):
+                    return flash(picture if number < BREAK else 255 - picture, number, shift)
+                found, cuts = search(scene(change))
+                self.assertEqual([(f.first, f.last, f.kind) for f in found], [(first, first, "flash")])
+                self.assertEqual(cuts, [BREAK])
+
     def test_a_part_that_moves_at_once_is_found(self):
         def shift(picture, number, _):
             if number >= BREAK:
