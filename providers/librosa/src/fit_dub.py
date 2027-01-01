@@ -158,6 +158,10 @@ def split(spans, texts):
     phrases = [(n, w * scale) for n, w in phrases]
     price = -PAUSE_COUNTS * np.log(np.concatenate([[1.0], starts[1:] - ends[:-1]]))     # of a new line at each piece
     cost, came = _walk(starts, ends, price, phrases)
+    if not np.isfinite(cost[-1, many]):
+        raise Stop("audio.too-many-pauses", f"the recording has {many} stretches of speech between pauses, too many for "
+                   f"the {len(texts)} spoken {'line' if len(texts) == 1 else 'lines'} of the subtitles",
+                   "split the recording and its subtitles into parts that belong together, or give one file per line")
     at, piece, cuts = len(phrases), many, {}
     while at:
         k, together = came[at, piece]
@@ -275,11 +279,12 @@ def speeds(cues, clips, slowest, fastest, borrow):
                    "shorten these lines and record them again, or allow a higher maximum_speed"
                    + ("" if borrow else " or borrow_pauses"))
     speed = np.array(want)
+    high = [fastest if least > 1 else 1.0 for least in low]     # a line that fits is never hurried along with its neighbours
     near = [b["start"] - a["end"] < NEAR for a, b in zip(cues, cues[1:])]
     for _ in range(100):                    # each line in turn moves towards its neighbours, inside its own limits
         for n in range(len(speed)):
             beside = [speed[m] for m, close in ((n - 1, n > 0 and near[n - 1]), (n + 1, n < len(near) and near[n])) if close]
-            speed[n] = min(max((want[n] + CALM * sum(beside)) / (1 + CALM * len(beside)), low[n]), fastest)
+            speed[n] = min(max((want[n] + CALM * sum(beside)) / (1 + CALM * len(beside)), low[n]), high[n])
     return [float(s) if abs(s - 1) > 0.002 or least > 1 else 1.0 for s, least in zip(speed, low)]
 
 

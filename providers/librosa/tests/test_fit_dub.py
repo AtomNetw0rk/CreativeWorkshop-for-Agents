@@ -131,6 +131,30 @@ class FitDubTests(unittest.TestCase):
         self.assertGreater(report["lines"][1]["speed"], 1.1)
         self.assertTrue(all(line["after_subtitle"] <= 0.002 for line in report["lines"]))
 
+    def test_a_line_that_fits_is_not_hurried_by_its_neighbours(self):
+        cues = [{"number": n + 1, "start": float(n), "end": n + 1.0, "text": "Some words."} for n in range(3)]
+        for lengths, hurried in (((1.2, .6, .6), (True, False, False)), ((.6, 1.2, .6), (False, True, False)),
+                                 ((1.2, 1.1, 1), (True, True, False))):
+            clips = {n + 1: {"length": length, "lead": 0} for n, length in enumerate(lengths)}
+            for borrow in (True, False):
+                with self.subTest(lengths=lengths, borrow=borrow):
+                    found = fit_dub.speeds(cues, clips, 1, 1.25, borrow)
+                    self.assertEqual(tuple(speed > 1 for speed in found), hurried)
+                    self.assertTrue(all(speed >= length for speed, length in zip(found, lengths)))
+                    slow = fit_dub.speeds(cues, clips, .8, 1.25, borrow)
+                    self.assertTrue(all(s <= 1 for s, fast in zip(slow, hurried) if not fast))
+
+    def test_more_pieces_than_the_text_explains_is_refused(self):
+        spans = np.array([(.4 * n, .4 * n + .2) for n in range(26)])
+        self.assertEqual(fit_dub.split(spans[:25], ["Hello."])[0], [(0, 24)])
+        with self.assertRaises(fit_dub.Stop) as caught:
+            fit_dub.split(spans, ["Hello."])
+        self.assertEqual(caught.exception.code, "audio.too-many-pauses")
+        voice = np.concatenate([np.concatenate([buzz(.2), np.zeros(round(.2 * RATE), np.float32)]) for _ in spans])
+        message = self.refused("audio.too-many-pauses", {"subtitle": self.subtitle([(0, 12)], ["Hello."]),
+                                                         "speech": self.sound("v.wav", voice)})
+        self.assertIn("26", message)
+
     def test_slow_lines_only_when_asked(self):
         voice, _ = recording()
         inputs = {"subtitle": self.subtitle(self.slots(1.3, 0.5)), "speech": self.sound("v.wav", voice)}
