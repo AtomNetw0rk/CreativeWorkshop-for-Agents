@@ -136,6 +136,14 @@ class BlendSubject(unittest.TestCase):
         self.assertGreater(sums["above"][92:98, 60:100].max(), 30)
         self.assertEqual(sums["above"][:60].max(), 0)
 
+    def test_floor_is_darkest_where_the_feet_touch_it(self):
+        self.blend(self.cutout(), self.scene((150, 150, 150)), **{**PLAIN, "shadow": 1, "shadow_softness": 1}, scale=.7, ground=.8)
+        ground = round(.8 * HEIGHT)
+        dark = 150 - self.exact[0][..., 0].astype(int)
+        below = dark[ground - 1:, 60:100].max(1)
+        self.assertGreater(below[0], 45)
+        self.assertLess(below[4], below[0] / 4)
+
     def test_feet_stand_on_the_ground_line(self):
         self.blend(self.cutout(), self.scene((250, 250, 250)), **PLAIN, scale=.5, ground=.75, position=.25)
         rows, columns = np.nonzero(self.exact[0][..., 2] < 240)

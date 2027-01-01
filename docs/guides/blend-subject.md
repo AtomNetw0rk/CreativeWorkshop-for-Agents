@@ -45,5 +45,7 @@ Set the first three and `--match_grain` to 0 for a plain composite.
 - The light on the person is not redrawn. Choose a background lit from the same
   side as the person was.
 - The shadow lies on a flat floor. It does not climb walls or stairs.
+- Anything the cut-out kept by mistake, such as smoke or haze between two people,
+  is carried into the new scene.
 - A background video that is shorter than the person's video is refused. Add
   `--loop true` to start it again.

@@ -33,7 +33,8 @@ CONTRAST = .8, 1.2
 MOST_GRAIN = 12            # grey levels
 # How the shadow lies: its height as a share of the person's, and how far it leans sideways per pixel of height.
 # Below 0 it falls towards the viewer.
-LIGHTS = {"above": (.06, 0), "left": (.14, .7), "right": (.14, -.7), "behind": (-.3, 0)}
+LIGHTS = {"above": (.1, 0), "left": (.14, .7), "right": (.14, -.7), "behind": (-.3, 0)}
+FEET = .1                  # the part of the person, from the ground up, that darkens the floor where it touches
 WORKERS = min(4, os.cpu_count() or 1)
 
 
@@ -264,7 +265,7 @@ class Blend:
         self.flat, self.lean = LIGHTS[settings["light_from"]]
 
     def shade(self, cover):
-        """The subject's outline laid flat on the floor, darkest at the feet."""
+        """The subject's outline laid flat on the floor, and a darker, sharper patch where the feet touch it."""
         height, width = cover.shape[:2]
         person, floor = self.place.person, self.place.ground - self.place.area[1]
         rise = np.clip((floor - np.arange(height, dtype=np.float32)) / person, 0, 1)
@@ -272,7 +273,11 @@ class Blend:
         nearer = .012 * person if self.flat > 0 else 0      # feet have depth, so some shadow lies in front of them
         lie = np.float32([[1, -self.lean, self.lean * floor], [0, self.flat, floor * (1 - self.flat) + nearer]])
         laid = cv2.warpAffine(faded, lie, (width, height), flags=cv2.INTER_LINEAR)
-        return soften(laid, max(.6, (.006 + .05 * self.softness) * person), .4)[..., None]
+        cast = soften(laid, max(.6, (.006 + .05 * self.softness) * person), .4)
+        touching = cover[..., 0] * np.clip(1 - rise / FEET, 0, 1)[:, None]
+        under = np.float32([[1, 0, 0], [0, .3, floor * .7 + .006 * person]])
+        touch = soften(cv2.warpAffine(touching, under, (width, height), flags=cv2.INTER_LINEAR), max(.6, .012 * person), .4)
+        return (1 - (1 - cast) * (1 - np.minimum(1, 1.5 * touch)))[..., None]
 
     def draw(self, job):
         number, picture, scene = job
