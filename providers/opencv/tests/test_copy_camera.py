@@ -180,6 +180,17 @@ class CopyCamera(unittest.TestCase):
                 video, _ = self.run_tool(scene, reference, amount=amount)
                 self.assertMoves(measured(video["path"]), truth([(x * amount, 0, 1, 0) for x, *_ in camera]))
 
+    def test_the_limit_is_for_hiding_edges_and_not_for_the_copied_zoom(self):
+        """A centred zoom leaves no edges, so it may go past the limit that holds for the extra crop."""
+        reference = self.film("reference", [(0, 0, 2 ** (i / (COUNT - 1)), 0) for i in range(COUNT)])
+        scene = self.film("still", still(), scene=wall(9))
+        _, looks, report = copy_camera.plan(scene, reference, DEFAULTS | {"amount": 2})
+        self.assertAlmostEqual(report["enlarged"], 1, 1)
+        zoom = report["keyframes"][-1]["zoom"]
+        self.assertGreater(zoom, copy_camera.LARGEST)
+        self.assertAlmostEqual(zoom, 4, delta=.1)
+        self.assertAlmostEqual(1 / np.hypot(*looks[-1][:2, 0]), zoom, 3)
+
     def test_none_of_the_move_leaves_the_video_alone(self):
         scene = self.film("still", still(6), scene=wall(9))
         video, report = self.run_tool(scene, self.film("reference", pan_zoom_roll()), amount=0)

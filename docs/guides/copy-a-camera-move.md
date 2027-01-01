@@ -45,6 +45,10 @@ by less than 0.19 degrees. Real rooms with near and far things will be less exac
 - If something large with a lot of detail moves in front of a plain background,
   its movement can be taken for that of the camera.
 - If your own video already moves, the copied movement is added to that.
-- A move that would need the picture enlarged more than 3 times is refused.
+- With `--edges zoom-in`, a move is refused when hiding its edges would need the
+  picture enlarged more than 3 times. This limit and `enlarged` are only about
+  that extra crop. A zoom copied from the reference comes on top of it: a zoom
+  from 1x to 2x copied with `--amount 2` ends at 4x, and that close the picture
+  looks soft. The `zoom` of each keyframe holds both together.
 - A 5-second 1080p video of 150 frames took 11 seconds on an 8-thread computer
   that was also doing other work.
